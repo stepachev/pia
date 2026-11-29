@@ -65,16 +65,16 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
   const askChoice = (text, onPick) => { pending = { kind: "choice", onPick, at: Date.now() }; say(text); };
 
   // ── Провайдер ──
-  function showProviders() {
+  function showProviders(head = "С каким провайдером работаем?") {
     const cfg = readConfig().config;
     const have = new Set(connectedIds(cfg));
     const lines = MENU.map((p, i) => `${i + 1}. ${p.title}${have.has(p.id) || (p.id === "local" && Object.keys(LOCAL).some((k) => have.has(k))) ? " — подключён" : ""}`);
-    askChoice(`С каким провайдером работаем?\n\n${lines.join("\n")}\n\nНапиши название или номер.`, async (line) => {
+    askChoice(`${head}\n\n${lines.join("\n")}`, async (line) => {
       const n = norm(line);
       const byNum = /^\d+$/.test(n) ? MENU[Number(n) - 1] : undefined;
       const hit = byNum ?? MENU.find((p) => p.words.includes(n) || norm(p.title) === n)
         ?? (builtinProviderIds().includes(n) ? { id: n, title: providerTitle(n) } : undefined);
-      if (!hit) { say("Не знаю такого. Напиши название из списка или номер."); return false; }
+      if (!hit) { say(noBrain() ? "Сначала выбери мне мозги — напиши название или номер из списка." : "Не знаю такого. Напиши название из списка или номер."); return false; }
       pending = null;
       // не ждём: вход ждёт следующих сообщений пользователя, а отправка этого должна завершиться сразу
       (hit.id === "local" ? Promise.resolve(localFlow()) : providerFlow(hit.id)).catch((e) => { log(e); say(`Не вышло: ${e?.message ?? e}`); });
@@ -176,7 +176,7 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
       writeModelsConfig(next);
       await onRolesChanged();
       const r = getRoles().main;
-      say(`${title} подключён, теперь я работаю на нём (${r.modelId}). Другую модель — напиши «модель».`);
+      say(`Готово, ${title} подключён. Пиши!`);
     } else {
       await onRolesChanged();
       say(`${title} подключён. Переключиться на его модель — напиши «модель».`);
@@ -308,6 +308,8 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
       try { if (isProv) showProviders(); else await showModels(); } catch (e) { log(e); say(`Не вышло: ${e?.message ?? e}`); }
       return item;
     }
+    // мозгов нет — отвечать некому: на любое сообщение снова список
+    if (line && !pending && !loginAbort && noBrain()) { const item = feed.addUser({ text: line, source }); showProviders("Сначала выбери мне мозги:"); return item; }
     if (!line || (!pending && !loginAbort)) return null;
     if (CANCEL_WORDS.includes(n)) { const item = feed.addUser({ text: line, source }); cancel(false); return item; }
     if (!pending) return null;   // вход идёт сам (ждём браузер или код) — обычные сообщения уходят модели
@@ -319,12 +321,29 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
       return item;
     }
     // выбор из списка; похоже на обычное сообщение (вопрос, длинная фраза) — выбор отменяем, сообщение уходит модели
-    if (chatty(line)) { pending = null; return null; }
+    if (chatty(line) && !noBrain()) { pending = null; return null; }
     const p = pending;
     const item = feed.addUser({ text: line, source });
     try { await p.onPick(line); } catch (e) { log(e); say(`Не вышло: ${e?.message ?? e}`); pending = null; }
     return item;
   }
 
-  return { intercept, cancel, get pending() { return !!pending; } };
+  // У главного нет рабочего входа (первая установка или вход отвалился, а другого нет)
+  function noBrain() { const mp = getRoles().main.provider; return !hasAccess(mp, readConfig().config) || isDead(mp); }
+  const GREET = "Привет! Чтобы начать, выбери мне мозги:";
+  // При запуске службы: мозгов нет — первым сообщением список (не повторяя, если он уже последний в ленте)
+  function greet() {
+    if (!noBrain()) return;
+    const last = feed.items?.at(-1);
+    const first = !connectedIds(readConfig().config).length;
+    const head = first ? GREET : `${providerTitle(getRoles().main.provider)} больше не пускает. Выбери мне другие мозги:`;
+    if (last?.service && String(last.text).startsWith(head)) {
+      // список уже на экране — просто снова ждём ответа на него
+      const say0 = feed.addService; feed.addService = () => last; try { showProviders(head); } finally { feed.addService = say0; }
+      return;
+    }
+    showProviders(head);
+  }
+
+  return { intercept, cancel, greet, noBrain, get pending() { return !!pending; } };
 }

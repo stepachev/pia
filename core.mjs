@@ -640,6 +640,7 @@ export async function openCore() {
   const rolesTimer = setInterval(() => { const st = stamp(); if (st !== lastStamp) { lastStamp = st; applyRoles().catch((e) => logErr("roles", e)); } }, 60_000);
   rolesTimer.unref?.();
   sayMoved();
+  try { setup.greet(); } catch (e) { logErr("greet", e); }
 
   // ── Состояние главного: отвечает ли сейчас, чем занят ──
   let busy = false, stopping = false, label = "думаю", startedAt = 0, toolRunning = false, tool = null;
