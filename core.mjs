@@ -828,16 +828,19 @@ export async function openCore() {
   // Ждём, пока главный допишет и помощники закончат (без предела времени), потом SIGTERM — launchd поднимет заново.
   // Маркер .restart-pending — новая служба напишет «Тут»; сообщения, пришедшие пока ждали, — в .restart-held.json.
   let restartWanted = false, restartTimer = null;
+  // свободно: главный не отвечает, отчёты разобраны, помощники не работают (стоящие на паузе из-за лимита не держат — иначе ждать часами)
+  const restartReady = () => !busy && !sending && !resetting && !compacting && !flushing && !pendingReports.length && !activeHelpers.size
+    && ![...runningHelpers.values()].some((r) => !r.wakeAt);
   const RESTART_MARK = `${APP}/.restart-pending`, HELD_FILE = `${APP}/.restart-held.json`;
   const readHeld = () => { try { return JSON.parse(fs.readFileSync(HELD_FILE, "utf8")); } catch { return []; } };
   function holdForRestart(msg) { fs.writeFileSync(HELD_FILE, JSON.stringify([...readHeld(), msg])); }
   function requestRestart() {
     if (!restartWanted) {
       restartWanted = true;
-      if (!canReset()) feed.addService("Перезапущу, как закончу.");
+      if (!restartReady()) feed.addService("Перезапущу, как закончу.");
     }
     const tick = () => {
-      if (!canReset()) { restartTimer = setTimeout(tick, 500); return; }
+      if (!restartReady()) { restartTimer = setTimeout(tick, 500); return; }
       try { fs.writeFileSync(RESTART_MARK, ""); } catch {}
       process.kill(process.pid, "SIGTERM");
     };
@@ -881,12 +884,6 @@ export async function openCore() {
       requestRestart();
       return item;
     }
-    // ждём перезапуска, а всё уже свободно (дорабатывают помощники) — новое дело не начинаем: сообщение ждёт и уйдёт после «Тут»
-    if (restartWanted && !busy && !held) {
-      const item = feed.addUser({ text, source });
-      holdForRestart({ text, images, tokens, pastes, source });
-      return item;
-    }
     if (busy && STOP_WORDS.includes(line.toLowerCase()) && !images.length && !tokens.length) {
       const item = feed.addUser({ text, source });
       stop();
@@ -895,6 +892,13 @@ export async function openCore() {
     // «провайдер», «модель» и ответы в их выборе — без модели (setup.mjs)
     if (onlyContextImages && !tokens.length) { const it = await setup.intercept(own, source); if (it) return it; }
     if (!busy && ["/compact", "/сжать"].includes(line)) { const item = feed.addUser({ text, source }); compact(); return item; }
+    // ждём перезапуска, главный свободен (дорабатывают помощники) — новое дело не начинаем: сообщение ждёт и уйдёт после «Тут».
+    // (если главный занят — сообщение как обычно дописывается в текущую работу, и перезапуск дождётся её конца)
+    if (restartWanted && !busy && !held) {
+      const item = feed.addUser({ text, images, source });
+      holdForRestart({ text, images, tokens, pastes, source });
+      return item;
+    }
     // Картинки из окна pia — пометками «[картинка N]» в конце текста (как вставка в терминале)
     const tok = new Map(tokens);
     let t = text;

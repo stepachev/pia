@@ -366,9 +366,11 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
   function greet() {
     const last = feed.items?.at(-1);
     // после перезапуска — короткое «тут», чтобы убрать плашку и показать что служба жива
-    const restartMarker = process.env.HOME + "/.pi-agent/.restart-pending";
-    if (fs.existsSync(restartMarker)) { try { fs.unlinkSync(restartMarker); } catch {} say("Тут"); return; }
-    if (last?.service && String(last.text).startsWith("pia перезапустилась")) { say("Тут"); return; }
+    // (если при этом вход отвалился — после «Тут» ещё и список провайдеров)
+    const restartMarker = `${APP}/.restart-pending`;
+    const marked = fs.existsSync(restartMarker);
+    if (marked) { try { fs.unlinkSync(restartMarker); } catch {} }
+    if (marked || (last?.service && String(last.text).startsWith("pia перезапустилась"))) say("Тут");
     if (!noBrain()) return;
     const first = !connectedIds(readConfig().config).length;
     const head = first ? GREET : `${providerTitle(getRoles().main.provider)} больше не пускает. Выбери мне другие мозги:`;
