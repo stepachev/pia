@@ -62,24 +62,28 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
   }
 
   // Ждём выбора следующим сообщением: onPick(line) → true (принято) / false (не понял, ждём дальше)
-  const askChoice = (text, onPick) => { pending = { kind: "choice", onPick, at: Date.now() }; say(text); };
+  // test(line) — похоже ли на ответ из списка; не похоже — выбор закрывается, сообщение уходит модели
+  const askChoice = (text, onPick, test) => { pending = { kind: "choice", onPick, test, at: Date.now() }; say(text); };
 
   // ── Провайдер ──
   function showProviders(head = "С каким провайдером работаем?") {
     const cfg = readConfig().config;
     const have = new Set(connectedIds(cfg));
     const lines = MENU.map((p, i) => `${i + 1}. ${p.title}${have.has(p.id) || (p.id === "local" && Object.keys(LOCAL).some((k) => have.has(k))) ? " — подключён" : ""}`);
-    askChoice(`${head}\n\n${lines.join("\n")}`, async (line) => {
+    const findHit = (line) => {
       const n = norm(line);
       const byNum = /^\d+$/.test(n) ? MENU[Number(n) - 1] : undefined;
-      const hit = byNum ?? MENU.find((p) => p.words.includes(n) || norm(p.title) === n)
+      return byNum ?? MENU.find((p) => p.words.includes(n) || norm(p.title) === n)
         ?? (builtinProviderIds().includes(n) ? { id: n, title: providerTitle(n) } : undefined);
+    };
+    askChoice(`${head}\n\n${lines.join("\n")}`, async (line) => {
+      const hit = findHit(line);
       if (!hit) { say(noBrain() ? "Сначала выбери мне мозги — напиши название или номер из списка." : "Не знаю такого. Напиши название из списка или номер."); return false; }
       pending = null;
       // не ждём: вход ждёт следующих сообщений пользователя, а отправка этого должна завершиться сразу
       (hit.id === "local" ? Promise.resolve(localFlow()) : providerFlow(hit.id)).catch((e) => { log(e); say(`Не вышло: ${e?.message ?? e}`); });
       return true;
-    });
+    }, (line) => !!findHit(line));
   }
 
   async function providerFlow(id) {
@@ -91,15 +95,18 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
     if (provider.auth?.apiKey) methods.push(["api_key", "API-ключ"]);
     if (!methods.length) { say(`У ${providerTitle(id)} нет входа через pia.`); return; }
     if (methods.length === 1) return login(id, provider, methods[0][0]);
-    askChoice(`${providerTitle(id)}: как подключаем?\n\n${methods.map((m, i) => `${i + 1}. ${m[1]}`).join("\n")}`, async (line) => {
+    const findM = (line) => {
       const n = norm(line);
-      const m = /^\d+$/.test(n) ? methods[Number(n) - 1]
+      return /^\d+$/.test(n) ? methods[Number(n) - 1]
         : /ключ|key|api/.test(n) ? methods.find((x) => x[0] === "api_key") : /подпис|вход|браузер|oauth|login/.test(n) ? methods.find((x) => x[0] === "oauth") : undefined;
+    };
+    askChoice(`${providerTitle(id)}: как подключаем?\n\n${methods.map((m, i) => `${i + 1}. ${m[1]}`).join("\n")}`, async (line) => {
+      const m = findM(line);
       if (!m) { say("Напиши 1 или 2."); return false; }
       pending = null;
       login(id, provider, m[0]).catch((e) => { log(e); say(`Не вышло: ${e?.message ?? e}`); });
       return true;
-    });
+    }, (line) => !!findM(line));
   }
 
   // Вопрос входа (код, ключ, выбор) — ответом в чате
@@ -257,7 +264,18 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
     const lines = list.map((m, i) => `${i + 1}. ${label(m)}${curM && same(m, curM) ? ` ${cur.thinking} — сейчас` : ""}`);
     if (!curM) lines.unshift(`Сейчас: ${cur.modelId} ${cur.thinking}`);
     say(lines.join("\n"));
-    pending = { kind: "choice", at: Date.now(), onPick: (line) => pickModel(line, list, all) };
+    pending = { kind: "choice", at: Date.now(), onPick: (line) => pickModel(line, list, all), test: (line) => modelMatches(line, list, all) };
+  }
+
+  function modelMatches(line, list, all) {
+    const words = norm(line).split(" ");
+    if (LEVELS.includes(words.at(-1))) words.pop();
+    const q = words.join(" ");
+    if (!q) return words.length < norm(line).split(" ").length;
+    if (/^\d+$/.test(q)) return !!list[Number(q) - 1];
+    const terms = q.split(" ").filter(Boolean);
+    const hay = (m) => norm(`${m.id} ${m.name} ${m.title} ${m.provider}`).replace(/[-_/]/g, " ") + " " + norm(m.id);
+    return all.some((m) => terms.every((t) => hay(m).includes(t)));
   }
 
   async function pickModel(line, list, all) {
@@ -277,7 +295,7 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
     if (!hits.length) { say(`Не нашёл «${line.trim()}».`); return false; }
     const top = hits.slice(0, 10);
     say(top.map((m, i) => `${i + 1}. ${label(m)}`).join("\n") + (hits.length > 10 ? `\n…и ещё ${hits.length - 10}, уточни` : ""));
-    pending = { kind: "choice", at: Date.now(), onPick: (l) => pickModel(l, top, all) };
+    pending = { kind: "choice", at: Date.now(), onPick: (l) => pickModel(l, top, all), test: (l) => modelMatches(l, top, all) };
     return true;
   }
 
@@ -320,7 +338,7 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
       return item;
     }
     // выбор из списка; похоже на обычное сообщение (вопрос, длинная фраза) — выбор отменяем, сообщение уходит модели
-    if (chatty(line) && !noBrain()) { pending = null; return null; }
+    if (!noBrain() && (chatty(line) || (pending.test && !pending.test(line)))) { pending = null; return null; }
     const p = pending;
     const item = feed.addUser({ text: line, source });
     try { await p.onPick(line); } catch (e) { log(e); say(`Не вышло: ${e?.message ?? e}`); pending = null; }
