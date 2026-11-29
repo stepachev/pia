@@ -90,11 +90,7 @@ export function createServer(core, { token }) {
       if (route === "POST /api/restart") {
         // перезапуск службы: дождаться конца текущего ответа (до 5 мин), потом аккуратно закрыться через SIGTERM;
         // launchd (KeepAlive) поднимет заново, маркер — чтобы новая служба написала «Тут»
-        const fs = await import("node:fs");
-        fs.writeFileSync(process.env.HOME + "/.pi-agent/.restart-pending", "");
-        const until = Date.now() + 5 * 60_000;
-        const tick = () => (core.state()?.busy && Date.now() < until) ? setTimeout(tick, 500) : process.kill(process.pid, "SIGTERM");
-        setTimeout(tick, 300);
+        core.requestRestart();
         return reply(res, 200, { ok: true });
       }
       if (route === "POST /api/compact") { const text = await core.compact(); return reply(res, 200, { ok: true, text }); }

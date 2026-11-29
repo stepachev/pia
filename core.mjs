@@ -543,6 +543,8 @@ ${prior ? `Ранний пересказ:\n${prior.slice(0, 15_000)}\n\n` : ""}�
 const LABELS = { web_search: "ищу в интернете", fetch_page: "читаю страницу", browser: "работаю в браузере", helper: "запускаю помощника", helper_list: "смотрю, кто работает", helper_message: "передаю помощнику", helper_stop: "останавливаю помощника",
   memory_search: "вспоминаю", tool_search: "ищу нужное умение", memory_read: "вспоминаю", remember: "запоминаю", bash: "работаю на компьютере", read: "читаю файл", write: "пишу файл", edit: "правлю файл" };
 const txt = (m) => (m?.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("");
+// Команда перезапуска службы — без модели
+export const RESTART_WORDS = ["перезапускай", "перезапусти", "перезапуск", "рестарт", "restart", "/restart", "/перезапуск"];
 export const STOP_WORDS = ["стоп", "stop", "хватит", "остановись", "отмена"];
 
 // Разбор памяти в фоне после разговора
@@ -822,7 +824,33 @@ export async function openCore() {
   onReport = () => { flushReports(); };
 
   // Сообщение пользователя из любого окна. Возвращает запись ленты (её seq — ответ /api/send).
-  async function send({ text = "", images = [], tokens = [], pastes = [], source = "app" }) {
+  // ── Перезапуск службы: ничего не обрываем ──
+  // Ждём, пока главный допишет и помощники закончат (без предела времени), потом SIGTERM — launchd поднимет заново.
+  // Маркер .restart-pending — новая служба напишет «Тут»; сообщения, пришедшие пока ждали, — в .restart-held.json.
+  let restartWanted = false, restartTimer = null;
+  const RESTART_MARK = `${APP}/.restart-pending`, HELD_FILE = `${APP}/.restart-held.json`;
+  const readHeld = () => { try { return JSON.parse(fs.readFileSync(HELD_FILE, "utf8")); } catch { return []; } };
+  function holdForRestart(msg) { fs.writeFileSync(HELD_FILE, JSON.stringify([...readHeld(), msg])); }
+  function requestRestart() {
+    if (!restartWanted) {
+      restartWanted = true;
+      if (!canReset()) feed.addService("Перезапущу, как закончу.");
+    }
+    const tick = () => {
+      if (!canReset()) { restartTimer = setTimeout(tick, 500); return; }
+      try { fs.writeFileSync(RESTART_MARK, ""); } catch {}
+      process.kill(process.pid, "SIGTERM");
+    };
+    clearTimeout(restartTimer); restartTimer = setTimeout(tick, 200);
+  }
+  // после перезапуска: отложенные сообщения — главному одним ходом (в ленте они уже есть)
+  let held = false;
+  async function sendHeld() {
+    const list = readHeld(); try { fs.unlinkSync(HELD_FILE); } catch {}
+    for (const m of list) { held = true; try { await send({ ...m, shown: true }); } catch (e) { logErr("held", e); } finally { held = false; } }
+  }
+
+  async function send({ text = "", images = [], tokens = [], pastes = [], source = "app", shown = false }) {
     const line = text.trim();
     // Команда остановки — без модели (работает и при исчерпанном лимите)
     // «стоп» с автоконтекстом окна (<context>…</context> + его скриншот context-*.png) — тоже команда остановки
@@ -844,6 +872,19 @@ export async function openCore() {
         const note = `[Система] Пользователь написал «${line}» и остановил ${list.length ? "помощников " + list.map((r) => "#" + r.n).join(", ") : "текущий ответ"}. Отчёты об остановке могут прийти — не перезапускай их сам, пока пользователь не попросит.`;
         pendingNotes.push(note);
       }
+      return item;
+    }
+    // «перезапускай» — без модели: сразу, если всё свободно, иначе после текущей работы и помощников
+    if (onlyContextImages && !tokens.length && RESTART_WORDS.includes(own.toLowerCase().replace(/[.!]+$/, "").trim())) {
+      setup.cancel();
+      const item = feed.addUser({ text, source });
+      requestRestart();
+      return item;
+    }
+    // ждём перезапуска, а всё уже свободно (дорабатывают помощники) — новое дело не начинаем: сообщение ждёт и уйдёт после «Тут»
+    if (restartWanted && !busy && !held) {
+      const item = feed.addUser({ text, source });
+      holdForRestart({ text, images, tokens, pastes, source });
       return item;
     }
     if (busy && STOP_WORDS.includes(line.toLowerCase()) && !images.length && !tokens.length) {
@@ -875,7 +916,7 @@ export async function openCore() {
     let card = m.card;
     for (const [token, full] of pastes) card = card.split(full).join(token);   // большие вставки в терминале — свёрнутыми
     const key = typeof m.content === "string" ? m.content : txt({ content: m.content });
-    const item = feed.addUser({ text: m.card, card, notes: m.notes, images: m.files, key, source });
+    const item = shown ? { seq: feed.seq } : feed.addUser({ text: m.card, card, notes: m.notes, images: m.files, key, source });
     if (own) userQuote = { text: own.slice(0, 4000), files: m.files ?? [] };
     if (turnReady) await turnReady;   // ход уже начат, но ждёт сброса разговора — дописка пойдёт в новый разговор
     if (busy) steer(m.content);
@@ -929,6 +970,7 @@ export async function openCore() {
     pendingNotes.push(`[Система] Помощники ${ns} были прерваны (перезапуск pia или лимит) и сами не продолжают. Запускай новых помощников на эти задачи, только если пользователь попросит.`);
   }
   flushReports();
+  setTimeout(() => { sendHeld().catch((e) => logErr("held", e)); }, 300);   // после «Тут»
 
   return {
     feed,
@@ -940,7 +982,7 @@ export async function openCore() {
     }),
     state: () => ({ busy, live: liveState(), helpers: helpersNow(), last: feed.seq }),
     subscribe: (f) => feed.subscribe(f),
-    send, stop, compact,
+    send, stop, compact, requestRestart,
     // Терминальное окно закрылось — как раньше после выхода из pia: разобрать память
     onStreamClosed: (kind) => { if (kind === "terminal") kickMemoryWorker(); },
     async close() {
