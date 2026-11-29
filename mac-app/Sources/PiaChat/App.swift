@@ -116,6 +116,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         perms.onGranted = { [weak self] kind in self?.permissionGranted(kind) }
         model.onOpenPermissions = { [weak self] in self?.openPermissions(source: "команда в поле ввода") }
         model.onClosePermissions = { [weak self] in self?.closePermissions() }
+        // окно без фокуса может не перерисоваться само («не запущена» висит до щелчка) — толкаем при смене связи
+        model.onConnectionChanged = { [weak self] in
+            DispatchQueue.main.async { guard let p = self?.panel, let v = p.contentView else { return }; v.needsLayout = true; v.needsDisplay = true; p.displayIfNeeded() }
+        }
 
         optionMonitor = RightOptionDoubleTapMonitor { [weak self] in
             DispatchQueue.main.async { self?.toggleByOption() }

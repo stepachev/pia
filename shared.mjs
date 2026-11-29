@@ -167,7 +167,7 @@ export const Memory = defineExtension({
     section("memory", () => {
       const files = walk(MEMORY).filter((f) => !/^(дневник|входящие)/.test(f)).map((f) => f.replace(/\.md$/, ""));
       return `Долгая память — заметки. Ищи в ней (memory_search), когда речь о людях, прошлом, планах, предпочтениях; не выдумывай. Новое важное сохраняй через remember.
-Есть заметки: ${files.join(", ").slice(0, 900) || "пока пусто"}.`;
+Есть заметки: ${files.join(", ").slice(0, 4000) || "пока пусто"}.`;
     }),
   ],
   tools: [
@@ -179,13 +179,15 @@ export const Memory = defineExtension({
         const hits = [];
         for (const f of walk(MEMORY)) {
           const body = fs.readFileSync(`${MEMORY}/${f}`, "utf8"); const low = norm(f + "\n" + body);
-          const score = words.reduce((s, w) => s + (low.split(w).length - 1) + (norm(f).includes(w) ? 5 : 0), 0);
+          let score = words.reduce((s, w) => s + (low.split(w).length - 1) + (norm(f).includes(w) ? 5 : 0), 0);
           if (!score) continue;
+          // Дневник — история, в нём бывают устаревшие факты: ниже заметок
+          if (f.startsWith("дневник")) score *= 0.25;
           const lines = body.split("\n").filter((l) => words.some((w) => norm(l).includes(w))).slice(0, 4);
           hits.push({ f, score, lines });
         }
         hits.sort((a, b) => b.score - a.score);
-        return text(hits.slice(0, 8).map((h) => `## ${h.f}\n${h.lines.join("\n")}`).join("\n\n") || "Ничего не найдено в памяти.");
+        return text(hits.slice(0, 8).map((h) => `## ${h.f}${h.f.startsWith("дневник") ? " (дневник: история, может быть устаревшим — верно то, что в заметках)" : ""}\n${h.lines.join("\n")}`).join("\n\n") || "Ничего не найдено в памяти.");
       },
     }),
     defineTool({

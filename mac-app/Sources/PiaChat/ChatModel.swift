@@ -21,6 +21,10 @@ final class ChatModel {
     @ObservationIgnored private var activityAt = Date.distantPast
     @ObservationIgnored private var activityTask: Task<Void, Never>?
     var connected: Bool? = nil          // nil — ещё не знаем (первая секунда)
+    var downLong = false                // служба недоступна дольше 10 с — уже не перезапуск, а «не запущена»
+    @ObservationIgnored private var downSince: Date?
+    @ObservationIgnored var onConnectionChanged: () -> Void = {}
+    var downText: String { downLong ? "pia не запущена" : "pia перезапускается…" }
     var helpers: [HelperInfo] = []
     var attachments: [Attachment] = []
     var draft = ""
@@ -93,6 +97,8 @@ final class ChatModel {
             if connected != true {
                 Log.write("подключено к службе")
                 connected = true
+                downSince = nil; downLong = false
+                onConnectionChanged()
             }
             // помощники — из /api/state (там же, где их видит терминал)
             // пока думаем (или появился готовый ответ) — state спрашиваем на каждом опросе: он главнее и свежее history
@@ -124,7 +130,10 @@ final class ChatModel {
             if connected != false {
                 Log.write("служба недоступна: \(error.localizedDescription)")
                 connected = false
+                downSince = Date()
+                onConnectionChanged()
             }
+            if !downLong, let s = downSince, Date().timeIntervalSince(s) > 10 { downLong = true; onConnectionChanged() }
             client.reloadConfig()
             return false
         }

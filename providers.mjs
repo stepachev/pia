@@ -17,7 +17,7 @@ export const MODELS_FILE = process.env.PIA_MODELS || `${APP}/models.json`;
 // модель выбранного провайдера); memory — фоновый разбор памяти; compact — пересказ при сжатии разговора.
 export const ROLE_NAMES = ["main", "smart", "fast", "opus", "memory", "compact"];
 export const ROLE_TITLES = { main: "главный (оркестратор)", smart: "помощник smart", fast: "помощник fast", opus: "самый мощный (opus)", memory: "разбор памяти", compact: "сжатие разговора" };
-const THINKING = { main: "medium", smart: "medium", fast: "medium", opus: "high", memory: "off", compact: "off" };
+const THINKING = { main: "medium", smart: "medium", fast: "medium", opus: "high", memory: "high", compact: "off" };
 // Чего нет в конфиге — берётся у соседней роли
 const FALLBACK = { smart: "main", opus: "main", fast: "smart", memory: "fast", compact: "fast" };
 

@@ -663,7 +663,8 @@ export async function openCore() {
         fs.writeFileSync(mapFile, JSON.stringify(map, null, 2));
         pendingNotes.unshift(`[Система] Это новый разговор: после перерыва прошлый контекст сброшен для экономии лимита. Долгая память на месте (memory_search, memory_read); подробности прошлых разговоров — past_search, past_read.`
           + (about ? `\n\nСводка о пользователе (обо-мне.md):\n${about}` : "")
-          + (recap ? `\n\nНа чём остановились в прошлом разговоре:\n${recap}` : ""));
+          + (recap ? `\n\nНа чём остановились в прошлом разговоре:\n${recap}` : "")
+          + `\n[/Система]`);   // конец блока: разбор памяти его вырезает (пересказ — не новые сведения)
         cleanSlate = true;
         kickMemoryWorker();   // разобрать в память хвост прошлого разговора
       } catch (e) { logErr("fresh-start", e); }
@@ -725,10 +726,12 @@ export async function openCore() {
         // Сам ответ попадает в ленту через watch
       }
     } catch (err) {
-      logErr("turn", err);
       const msg = String(err?.message ?? err);
-      if (isLimitError(msg)) await haltOnLimit(limitResetAt(msg));
-      else feed.addService("Ошибка: " + msg);
+      if (!closing) {   // при перезапуске службы строку о прерванном ответе пишет close()
+        logErr("turn", err);
+        if (isLimitError(msg)) await haltOnLimit(limitResetAt(msg));
+        else feed.addService("Ошибка: " + msg);
+      }
     }
     finally {
       await catchUp();   // watch мог отстать — дочитать записи до конца хода, чтобы ответ не потерял ключ потока
@@ -894,6 +897,7 @@ export async function openCore() {
     // Терминальное окно закрылось — как раньше после выхода из pia: разобрать память
     onStreamClosed: (kind) => { if (kind === "terminal") kickMemoryWorker(); },
     async close() {
+      if (busy && !closing) { try { feed.addService("pia перезапустилась — ответ прерван, напиши ещё раз."); } catch {} }
       closing = true;
       clearInterval(helpersTimer); clearInterval(watchdogTimer); clearInterval(idleTimer);
       await watch.stop().catch(() => {});

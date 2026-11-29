@@ -99,7 +99,7 @@ struct ChatView: View {
                         TypingDots(model: model).id("typing").transition(.opacity)
                     }
                     if model.items.isEmpty && model.connected == false {
-                        Text("pia не запущена").font(.system(size: 13)).foregroundStyle(.secondary)
+                        Text(model.downText).font(.system(size: 13)).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity).padding(.top, 140)
                     }
                     Color.clear.frame(height: 1).id("bottom")
@@ -202,7 +202,7 @@ struct ChatView: View {
     private var bottom: some View {
         VStack(alignment: .leading, spacing: 0) {
             if model.connected == false && !model.items.isEmpty {
-                StatusLine(text: "pia не запущена")
+                StatusLine(text: model.downText)
             } else if let e = model.sendError {
                 StatusLine(text: e)
             } else if let h = model.hint {
