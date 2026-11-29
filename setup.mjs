@@ -43,6 +43,8 @@ const connectedIds = (cfg) => {
   let auth = {}; try { auth = JSON.parse(fs.readFileSync(AUTH_FILE, "utf8")); } catch {}
   return [...new Set([...Object.keys(auth), ...Object.keys(cfg.providers ?? {})])];
 };
+// старые модели, которых не должно быть в выборе
+const HIDDEN_MODELS = /claude-opus-4-5/;
 const readPicks = () => { try { return JSON.parse(fs.readFileSync(PICKS, "utf8")); } catch { return []; } };
 
 /**
@@ -233,7 +235,7 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
     for (const id of connectedIds(cfg)) {
       try {
         const p = await loadProvider(id, cfg);
-        for (const m of p.getModels()) all.push({ provider: id, id: m.id, name: m.name || m.id, title: providerTitle(id, cfg) });
+        for (const m of p.getModels()) if (!HIDDEN_MODELS.test(m.id)) all.push({ provider: id, id: m.id, name: m.name || m.id, title: providerTitle(id, cfg) });
       } catch {}
     }
     return all;
@@ -352,7 +354,9 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
   function greet() {
     const last = feed.items?.at(-1);
     // после перезапуска — короткое «тут», чтобы убрать плашку и показать что служба жива
-    if (last?.service && String(last.text).startsWith("pia перезапустилась")) { say("Тут."); return; }
+    const restartMarker = process.env.HOME + "/.pi-agent/.restart-pending";
+    if (fs.existsSync(restartMarker)) { try { fs.unlinkSync(restartMarker); } catch {} say("Тут"); return; }
+    if (last?.service && String(last.text).startsWith("pia перезапустилась")) { say("Тут"); return; }
     if (!noBrain()) return;
     const first = !connectedIds(readConfig().config).length;
     const head = first ? GREET : `${providerTitle(getRoles().main.provider)} больше не пускает. Выбери мне другие мозги:`;
