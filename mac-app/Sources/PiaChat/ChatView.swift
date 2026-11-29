@@ -14,8 +14,11 @@ struct ChatView: View {
     /// «держать ленту»: если пришёл новый ответ — его начало у верхнего края (если ответ короче окна,
     /// прокрутка упирается в низ — то же, что прилипание к низу), иначе — низ
     private func follow(_ proxy: ScrollViewProxy) {
-        if let a = scroll.anchorSeq { proxy.scrollTo(a, anchor: .top) } else { proxy.scrollTo("bottom", anchor: .bottom) }
+        if let a = scroll.anchorSeq { proxy.scrollTo(AnswerTop(seq: a), anchor: .top) } else { proxy.scrollTo("bottom", anchor: .bottom) }
     }
+    /// отступ над началом длинного ответа, когда он прижат к верху окна (pt). scrollTo(.top) прижимает рамку вплотную
+    /// и не учитывает padding, поэтому якорь — невидимая метка на столько выше сообщения (в зазоре spacing 18 между строками)
+    static let answerTopGap: CGFloat = 17   // чуть меньше spacing 18, иначе сверху видно край прошлого сообщения
     @State private var wheelMonitor: Any?
     /// до этого момента лента держится низа, пока меняется высота поля ввода
     @State private var holdBottomUntil = Date.distantPast
@@ -78,10 +81,16 @@ struct ChatView: View {
                         HStack { Spacer(); ProgressView().controlSize(.small); Spacer() }
                     }
                     ForEach(model.items.filter { $0.role != "report" && !($0.isPartial && $0.text.isEmpty) }) { it in
-                        MessageRow(item: it) { p in withAnimation(.easeOut(duration: 0.15)) { model.zoomImage = p } }
-                            .equatable()
-                            .id(it.seq)
-                            .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 10)), removal: .opacity))
+                        // метка-якорь на answerTopGap выше сообщения (в зазоре между строками): отрицательный padding
+                        // сохраняет высоту строки, но метка — настоящий ребёнок раскладки (в background/offset scrollTo её не учитывал)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Color.clear.frame(height: ChatView.answerTopGap).id(AnswerTop(seq: it.seq))
+                            MessageRow(item: it) { p in withAnimation(.easeOut(duration: 0.15)) { model.zoomImage = p } }
+                                .equatable()
+                        }
+                        .padding(.top, -ChatView.answerTopGap)
+                        .id(it.seq)
+                        .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 10)), removal: .opacity))
                     }
                     // один спиннер на всё: занят я — мой лоадер (с помощниками — желейный, с путником);
                     // свободен, но работают помощники — Jelly Triangle. Щелчок / ↓ — список помощников.
@@ -210,9 +219,10 @@ struct ChatView: View {
             // (место под полосу занято всегда, чтобы текст не прыгал). Откат — backups/pia.app.before-cursor-input-*
             HStack(alignment: .top, spacing: 6) {
                 Capsule()
-                    .fill(Color.primary.opacity(0.22))
+                    .fill(Color.primary.opacity(0.12))
                     .frame(width: 1.5)
-                    .padding(.vertical, 3)
+                    .padding(.top, InputView.inset.height + 2.5)      // от верха заглавных букв
+                    .padding(.bottom, InputView.inset.height + 3)     // до низа строки, без межстрочного запаса
                     .opacity(model.draft.isEmpty ? 0 : 1)
                     .animation(.easeOut(duration: 0.15), value: model.draft.isEmpty)
                 InputView(model: model, height: $inputHeight, maxHeight: inputMaxHeight, onEscape: escape)
@@ -239,6 +249,9 @@ struct ChatView: View {
         }
     }
 }
+
+/// id метки над началом ответа (якорь прокрутки длинного ответа)
+struct AnswerTop: Hashable { let seq: Int }
 
 final class ScrollState {
     var atBottom = true
