@@ -86,6 +86,13 @@ final class ChatModel {
             let first = !loadedOnce
             let h = try await client.history(after: lastSeq, limit: first ? Self.feedKeep : 300)
             let seqBefore = lastSeq
+            // сначала connected, потом merge — иначе плашка "перезапускается" мелькает поверх нового сообщения
+            if connected != true {
+                Log.write("подключено к службе")
+                connected = true
+                downSince = nil; downLong = false
+                onConnectionChanged()
+            }
             merge(h, animated: !first)
             let newAnswer = h.items.contains { $0.role == "assistant" && !$0.isPartial && $0.seq > seqBefore }
             var busyNow = h.busy ?? false
@@ -93,12 +100,6 @@ final class ChatModel {
                 loadedOnce = true
                 Log.write("история загружена: \(h.items.count) записей, last=\(h.last ?? -1), busy=\(h.busy ?? false), сервер \(client.configPath)")
                 scrollToBottomToken += 1
-            }
-            if connected != true {
-                Log.write("подключено к службе")
-                connected = true
-                downSince = nil; downLong = false
-                onConnectionChanged()
             }
             // помощники — из /api/state (там же, где их видит терминал)
             // пока думаем (или появился готовый ответ) — state спрашиваем на каждом опросе: он главнее и свежее history

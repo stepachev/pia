@@ -87,6 +87,16 @@ export function createServer(core, { token }) {
         return reply(res, 200, { ok: true, seq: item.seq });
       }
       if (route === "POST /api/stop") { await core.stop(); return reply(res, 200, { ok: true }); }
+      if (route === "POST /api/restart") {
+        // перезапуск службы: дождаться конца текущего ответа (до 5 мин), потом аккуратно закрыться через SIGTERM;
+        // launchd (KeepAlive) поднимет заново, маркер — чтобы новая служба написала «Тут»
+        const fs = await import("node:fs");
+        fs.writeFileSync(process.env.HOME + "/.pi-agent/.restart-pending", "");
+        const until = Date.now() + 5 * 60_000;
+        const tick = () => (core.state()?.busy && Date.now() < until) ? setTimeout(tick, 500) : process.kill(process.pid, "SIGTERM");
+        setTimeout(tick, 300);
+        return reply(res, 200, { ok: true });
+      }
       if (route === "POST /api/compact") { const text = await core.compact(); return reply(res, 200, { ok: true, text }); }
       if (route === "GET /api/state") return reply(res, 200, core.state());
       if (route === "GET /api/stream") {
