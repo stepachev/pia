@@ -14,6 +14,10 @@ export const cardOf = (t) => t.replace(/(\[картинка \d+\]) \([^)\n]*\)/g
 // Несколько отчётов, отданных главному одним сообщением, — по отдельности
 export const splitReports = (t) => t.split(/\n\n(?=\[Отчёт помощника #\d+)/);
 
+// Сверка своей отправки с записью в разговоре: без разницы в пробелах и переносах
+export const sameText = (a, b) => String(a ?? "").replace(/\s+/g, " ").trim() === String(b ?? "").replace(/\s+/g, " ").trim();
+const EXPECT_MAX = 50;   // ожидающих отправок больше не бывает; старые (так и не записанные) выкидываем
+
 export class Feed {
   // file — feed.jsonl; imageDir — куда класть картинки из старой истории (при заполнении из базы)
   constructor(file, { imageDir = null, now = () => Date.now() } = {}) {
@@ -42,9 +46,18 @@ export class Feed {
     // Отправки после последнего записанного ответа могли не дойти до записи в разговоре — ждём их
     let i = this.items.length;
     while (i > 0 && !this.items[i - 1].entry) i--;
-    this.expected = this.items.slice(i).filter((x) => x.role !== "assistant").map((x) => x.key ?? x.text);
+    // отчёты, отданные главному одним сообщением, — снова одной строкой (как в addReports)
+    this.expected = [];
+    for (let j = i; j < this.items.length; j++) {
+      const x = this.items[j], prev = this.items[j - 1];
+      if (x.role === "assistant") continue;
+      if (x.role === "report" && prev && prev.role === "report" && !prev.entry && this.expected.length) this.expected[this.expected.length - 1] += "\n\n" + x.text;
+      else this.expected.push(x.key ?? x.text);
+    }
+    this.expected = this.expected.slice(-EXPECT_MAX);
     return this;
   }
+  expect(key) { this.expected.push(key); if (this.expected.length > EXPECT_MAX) this.expected.shift(); }
   write(o) { fs.mkdirSync(path.dirname(this.file), { recursive: true }); fs.appendFileSync(this.file, JSON.stringify(o) + "\n"); }
   emit(ev) { for (const f of this.listeners) { try { f(ev); } catch {} } }
   subscribe(f) { this.listeners.add(f); return () => this.listeners.delete(f); }
@@ -59,13 +72,13 @@ export class Feed {
   }
   // Сообщение пользователя (из любого окна). key — текст, который получит модель (чтобы узнать его запись в разговоре)
   addUser({ text, card, notes, images, key, source }) {
-    if (key != null) this.expected.push(key);
+    if (key != null) this.expect(key);
     return this.append({ role: "user", text, card: card !== text ? card : undefined, notes, images, key: key !== text ? key : undefined, source });
   }
   // Отчёты помощников, которые отдаются главному одним сообщением
   addReports(reports) {
     const joined = reports.map((r) => r.text).join("\n\n");
-    this.expected.push(joined);
+    this.expect(joined);
     return reports.map((r) => this.append({ role: "report", text: r.text, n: r.n, title: r.title }));
   }
   // Служебная строка от pia («Остановил.», «Не получилось ответить…») — видна в обоих окнах
@@ -92,13 +105,15 @@ export class Feed {
       const text = textOf(m.content).trim();
       if (!text) return null;
       // Этот ответ уже показывался в потоке — тот же ключ, чтобы окна не нарисовали его второй раз
-      const c = this.candidates.find((x) => !x.done && (text.startsWith(x.text.trimEnd()) || x.text.startsWith(text)));
+      // сначала — показанный кусок, который является началом готового ответа; обратное (поток длиннее записи) — только если такого нет
+      const open = this.candidates.filter((x) => !x.done);
+      const c = open.find((x) => text.startsWith(x.text.trimEnd())) ?? open.find((x) => x.text.startsWith(text));
       if (c) { c.done = true; c.text = text; if (this.live === c) this.live = null; }
       return this.append({ role: "assistant", text, entry: e.id, stream: c?.key, ts: m.timestamp ? new Date(m.timestamp).toISOString() : undefined });
     }
     if (e.kind === "pi.user" && m?.role === "user") {
       const key = textOf(m.content);
-      const i = this.expected.indexOf(key);
+      const i = this.expected.findIndex((x) => sameText(x, key));
       if (i >= 0) { this.expected.splice(i, 1); this.write({ lastEntry: e.id }); return null; }
       if (!key.trim()) return null;
       const ts = m.timestamp ? new Date(m.timestamp).toISOString() : undefined;

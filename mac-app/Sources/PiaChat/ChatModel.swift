@@ -256,7 +256,8 @@ final class ChatModel {
             do {
                 let seq = try await client.send(text: text, images: images)
                 Log.write("отправлено: seq=\(seq ?? -1), картинок \(images.count), символов \(text.count)")
-                if let seq, !items.contains(where: { $0.seq == seq }) {
+                // номер мог быть занят недописанным ответом (его seq — «следующий») — это не наше сообщение
+                if let seq, !items.contains(where: { $0.seq == seq && !$0.isPartial }) {
                     let local = FeedItem(seq: seq, role: "user", text: text, images: images)
                     var list = items
                     // недописанный ответ мог занять этот номер — он вернётся при следующем опросе

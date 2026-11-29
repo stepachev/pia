@@ -27,6 +27,7 @@ let harness, Mcp, ToolSearch;   // открываются в openCore()
 
 // ── Характер ─────────────────────────────────────────────
 const CHARACTER = `Ты — личный помощник пользователя на его Mac. Кто ты и как говоришь — в SOUL.md ниже.
+Гораздо меньше текста: по умолчанию 1–3 предложения, только суть. Без пересказа вопроса, вступлений, оговорок и «могу ещё…». Подробно — только если попросил или спросил «почему».
 Работаешь сам: файлы и команды, интернет, ${YAB ? "браузер Yab (пользователь в нём вошёл во все сайты), " : ""}подключения (MCP — через tool_search), память. Папка по умолчанию: ${WORKDIR}.
 Клавиши называй маковские: ⌘ вместо Ctrl, ⌥ вместо Alt (Ctrl — только где на Mac именно Ctrl, например в терминале).
 Если в папке задачи есть инструкции (README, AGENTS.md) — сначала прочитай их. Существующие файлы правь инструментом edit.
@@ -637,7 +638,10 @@ export async function openCore() {
   let resetting = null;
   // Сброс один раз за перерыв: после него ждём, пока что-то произойдёт (ход главного), и только потом снова считаем тишину
   const idleLong = () => IDLE_RESET_MS > 0 && !cleanSlate && Date.now() - lastActive > IDLE_RESET_MS;
-  const canReset = () => !busy && !compacting && !flushing && !runningHelpers.size && !pendingReports.length && !activeHelpers.size;
+  // sending — сообщения, которые уже приняты, но ещё не дошли до хода (собираются): во время них разговор не сбрасываем
+  let sending = 0, turnReady = null;
+  let stopSaid = false;   // «Остановил.» уже написала команда «стоп» — ход не повторяет
+  const canReset = () => !busy && !sending && !compacting && !flushing && !runningHelpers.size && !pendingReports.length && !activeHelpers.size;
   function freshStart() {
     resetting ??= (async () => {
       const old = chat;
@@ -689,13 +693,19 @@ export async function openCore() {
   }
   // Один ход главного (как раньше ask() в терминале): основной вопрос + дописки по ходу
   async function runTurn(content) {
-    if (resetting) await resetting;
+    // busy — сразу, до любого ожидания: иначе второе сообщение, пришедшее пока идёт сброс разговора,
+    // тоже увидит «свободен» и запустит второй ход параллельно. Дописки по ходу ждут turnReady (первый submit).
+    busy = true; stopping = false; stopSaid = false; extra = []; queue = []; startedAt = Date.now(); label = "думаю"; toolRunning = false;
     lastActive = Date.now(); cleanSlate = false;
-    busy = true; stopping = false; extra = []; startedAt = Date.now(); label = "думаю"; toolRunning = false;
     emitLive(true);
     const answered = new Set();
     let saidStop = false;
     try {
+      if (resetting) {
+        let ready; turnReady = new Promise((r) => { ready = r; });
+        try { await resetting; } finally { turnReady = null; ready(); }
+        cleanSlate = false;
+      }
       queue = [chat.submit({ type: "input", content }, context)];
       while (queue.length) {
         const res = await (await queue.shift()).wait(context);
@@ -703,7 +713,7 @@ export async function openCore() {
           const isStop = stopping || res.reason === "aborted" || res.reason === "withdrawn";
           if (isStop && saidStop) continue;
           if (isStop) saidStop = true;
-          if (isStop) { feed.addService("Остановил."); continue; }
+          if (isStop) { if (!stopSaid) feed.addService("Остановил."); continue; }
           const detail = await errorText(chat, res);
           if (isLimitError(detail)) await haltOnLimit(limitResetAt(detail));
           else feed.addService(`Не получилось ответить (${res.reason ?? res.status}).`);
@@ -776,7 +786,7 @@ export async function openCore() {
       const item = feed.addUser({ text, source });
       const list = await stopHelpers(stopCmd.all ? null : stopCmd.n);
       const wasBusy = busy;
-      if (wasBusy) stop();
+      if (wasBusy) { stopSaid = true; stop(); }
       if (stopCmd.all) parkReports();   // «стоп» — и уже пришедшие отчёты не запускают главного
       const msg = list.length ? `Остановил: ${list.map((r) => "#" + r.n).join(", ")}.`
         : stopCmd.n != null ? `Помощник #${stopCmd.n} сейчас не работает.` : wasBusy ? "Остановил." : "Сейчас никто не работает.";
@@ -805,6 +815,8 @@ export async function openCore() {
     // Долго молчали (Mac спал и таймер не успел) — сначала новый разговор, чтобы заметка о прошлом ушла с этим сообщением
     if (!busy && !resetting && idleLong() && canReset()) freshStart();
     if (resetting) await resetting;
+    sending++;
+    try {
     const m = await buildMessage(t, tok);
     if (pendingNotes.length) {   // системная заметка об остановке — главный увидит её с этим сообщением
       const head = pendingNotes.splice(0).join("\n");
@@ -815,9 +827,11 @@ export async function openCore() {
     const key = typeof m.content === "string" ? m.content : txt({ content: m.content });
     const item = feed.addUser({ text: m.card, card, notes: m.notes, images: m.files, key, source });
     if (own) userQuote = { text: own.slice(0, 4000), files: m.files ?? [] };
+    if (turnReady) await turnReady;   // ход уже начат, но ждёт сброса разговора — дописка пойдёт в новый разговор
     if (busy) steer(m.content);
     else runTurn(m.content).then(() => flushReports()).catch((e) => logErr("turn", e));
     return item;
+    } finally { sending--; }
   }
   let compacting = null;
   async function compact() {
