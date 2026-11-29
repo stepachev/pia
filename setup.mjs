@@ -350,8 +350,10 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
   const GREET = "Привет! Чтобы начать, выбери мне мозги:";
   // При запуске службы: мозгов нет — первым сообщением список (не повторяя, если он уже последний в ленте)
   function greet() {
-    if (!noBrain()) return;
     const last = feed.items?.at(-1);
+    // после перезапуска — короткое «тут», чтобы убрать плашку и показать что служба жива
+    if (last?.service && String(last.text).startsWith("pia перезапустилась")) { say("Тут."); return; }
+    if (!noBrain()) return;
     const first = !connectedIds(readConfig().config).length;
     const head = first ? GREET : `${providerTitle(getRoles().main.provider)} больше не пускает. Выбери мне другие мозги:`;
     if (last?.service && String(last.text).startsWith(head)) {
