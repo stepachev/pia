@@ -232,11 +232,15 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
     }
     return all;
   }
-  const label = (m) => `${m.name} (${m.title})`;
+  // Название без провайдера; провайдер в скобках — только если такое же название есть у другого
+  let dupNames = new Set();
+  const label = (m) => (dupNames.has(m.name) ? `${m.name} (${m.title})` : m.name);
   const same = (a, b) => a.provider === b.provider && a.id === b.id;
 
   async function showModels() {
     const all = await catalog();
+    const seen = new Map(); dupNames = new Set();
+    for (const m of all) { if (seen.has(m.name) && seen.get(m.name) !== m.provider) dupNames.add(m.name); seen.set(m.name, m.provider); }
     if (!all.length) { say("Ни одного провайдера ещё не подключено. Напиши «провайдер»."); return; }
     const cur = getRoles().main;
     const find = (provider, id) => all.find((m) => m.provider === provider && m.id === id);
@@ -251,8 +255,9 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
       else for (const m of all.filter((x) => x.provider === pid).slice(0, 3)) push(m);
     }
     const curM = find(cur.provider, cur.modelId);
-    const lines = list.map((m, i) => `${i + 1}. ${label(m)}${curM && same(m, curM) ? " — сейчас" : ""}`);
-    say(`Сейчас: ${curM ? label(curM) : `${cur.provider}/${cur.modelId}`}, размышление ${cur.thinking}.\n\n${lines.join("\n")}\n\nНапиши номер или часть названия — найду среди всех ${all.length}. Уровень размышления можно дописать: «2 high».`);
+    const lines = list.map((m, i) => `${i + 1}. ${label(m)}${curM && same(m, curM) ? ` ${cur.thinking} — сейчас` : ""}`);
+    if (!curM) lines.unshift(`Сейчас: ${cur.modelId} ${cur.thinking}`);
+    say(lines.join("\n"));
     pending = { kind: "choice", at: Date.now(), onPick: (line) => pickModel(line, list, all) };
   }
 
@@ -270,9 +275,9 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
     const exact = hits.filter((m) => norm(m.id) === q || norm(m.name) === q);
     if (exact.length === 1) hits = exact;
     if (hits.length === 1) { pending = null; await apply(hits[0], level); return true; }
-    if (!hits.length) { say(`Не нашёл «${line.trim()}». Напиши иначе или номер из списка.`); return false; }
+    if (!hits.length) { say(`Не нашёл «${line.trim()}».`); return false; }
     const top = hits.slice(0, 10);
-    say(`Нашёл ${hits.length}${hits.length > 10 ? ", вот первые 10" : ""} — какую?\n\n${top.map((m, i) => `${i + 1}. ${label(m)}`).join("\n")}`);
+    say(top.map((m, i) => `${i + 1}. ${label(m)}`).join("\n") + (hits.length > 10 ? `\n…и ещё ${hits.length - 10}, уточни` : ""));
     pending = { kind: "choice", at: Date.now(), onPick: (l) => pickModel(l, top, all) };
     return true;
   }
@@ -285,7 +290,7 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
     try { fs.writeFileSync(PICKS, JSON.stringify([`${m.provider}/${m.id}`, ...readPicks().filter((k) => k !== `${m.provider}/${m.id}`)].slice(0, 5))); } catch {}
     await onRolesChanged();
     const r = getRoles().main;
-    say(`Готово: главный — ${label(m)}, размышление ${r.thinking}. ${isBusy() ? "Заработает после текущего ответа." : "Со следующего сообщения."}`);
+    say(`Готово, теперь ${label(m)} ${r.thinking}.${isBusy() ? " Заработает после текущего ответа." : ""}`);
   }
 
   /**
