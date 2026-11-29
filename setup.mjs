@@ -20,6 +20,7 @@ const MENU = [
 ];
 const PROVIDER_WORDS = ["провайдер", "провайдеры", "provider", "providers", "/провайдер", "/provider", "/login"];
 const MODEL_WORDS = ["модель", "модели", "model", "models", "/модель", "/model"];
+const SETTINGS_WORDS = ["настройки", "настройка", "settings", "/настройки", "/settings"];
 const CANCEL_WORDS = ["отмена", "отмени", "отменить", "cancel", "не надо", "выход", "назад"];
 const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh"];
 const KEY_HINTS = {
@@ -66,6 +67,17 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
   // Ждём выбора следующим сообщением: onPick(line) → true (принято) / false (не понял, ждём дальше)
   // test(line) — похоже ли на ответ из списка; не похоже — выбор закрывается, сообщение уходит модели
   const askChoice = (text, onPick, test) => { pending = { kind: "choice", onPick, test, at: Date.now() }; say(text); };
+
+  // ── Настройки: меню из модели и провайдера ──
+  function showSettings() {
+    const pick = (l) => { const q = norm(l); return q === "1" || MODEL_WORDS.includes(q) ? "m" : q === "2" || PROVIDER_WORDS.includes(q) ? "p" : null; };
+    askChoice("1. Модель\n2. Провайдер", async (l) => {
+      const k = pick(l); if (!k) return false;
+      pending = null;
+      if (k === "m") await showModels(); else showProviders();
+      return true;
+    }, (l) => !!pick(l));
+  }
 
   // ── Провайдер ──
   function showProviders(head = "С каким провайдером работаем?") {
@@ -320,11 +332,11 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
     const line = own.trim();
     const n = norm(line);
     if (pending && Date.now() - pending.at > 10 * 60_000) cancel();
-    const isProv = PROVIDER_WORDS.includes(n), isModel = MODEL_WORDS.includes(n);
-    if (isProv || isModel) {
-      if (pending) cancel();
+    const isProv = PROVIDER_WORDS.includes(n), isModel = MODEL_WORDS.includes(n), isSet = SETTINGS_WORDS.includes(n);
+    if (isProv || isModel || isSet) {
+      if (pending) cancel(true);
       const item = feed.addUser({ text: line, source });
-      try { if (isProv) showProviders(); else await showModels(); } catch (e) { log(e); say(`Не вышло: ${e?.message ?? e}`); }
+      try { if (isSet) showSettings(); else if (isProv) showProviders(); else await showModels(); } catch (e) { log(e); say(`Не вышло: ${e?.message ?? e}`); }
       return item;
     }
     // мозгов нет — отвечать некому: на любое сообщение снова список
