@@ -8,7 +8,7 @@ import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { APP, MEMORY, ROLES, makeModels, Files, ensureMemory } from "./shared.mjs";
-import { ref } from "./providers.mjs";
+import { ref, AUTH_ERROR, markDead } from "./providers.mjs";
 
 const STATE = `${APP}/memory-state.json`;
 const LOCK = `${APP}/memory-worker.lock`;
@@ -95,13 +95,17 @@ harness.resume();
 
 async function digest(job) {
   // job: { upTo, requestId, content, convId? } — сохраняется до запуска, чтобы после сбоя продолжить
+  const agent = { model: ref(ROLES.memory), thinkingLevel: ROLES.memory.thinking, cwd: MEMORY, instructions: RULES, maxTurns: 60 };
   let conv = job.convId != null ? await harness.conversation(job.convId, context) : undefined;
-  if (!conv) {
-    conv = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: ref(ROLES.memory), thinkingLevel: ROLES.memory.thinking, cwd: MEMORY, instructions: RULES, maxTurns: 60 } }, context);
+  if (conv) await conv.configure(agent, context);   // модель роли могла смениться (провайдер отвалился — взяли у главного)
+  else {
+    conv = await harness.createConversation({ ownership: { kind: "ownerless" }, agent }, context);
     job.convId = conv.id; state.pending = job; save();
   }
   const res = await (await conv.submit({ type: "input", content: job.content, requestId: job.requestId }, context)).wait(context);
-  log(`разбор до #${job.upTo}: ${res.status}${res.reason ? " " + res.reason : ""}`);
+  log(`разбор до #${job.upTo} (${ROLES.memory.provider}/${ROLES.memory.modelId}): ${res.status}${res.reason ? " " + res.reason : ""}`);
+  // вход у провайдера памяти отвалился — пометить: в следующий раз память пойдёт на модель провайдера главного
+  if (res.status !== "done" && AUTH_ERROR.test(JSON.stringify(res.reason ?? res.error ?? ""))) markDead(ROLES.memory.provider, res.reason);
   return res.status === "done";
 }
 
@@ -126,6 +130,6 @@ try {
     delete state.pending; save();
     if (!ok) break;
   }
-} catch (e) { log("ошибка: " + (e?.stack ?? e)); }
+} catch (e) { log("ошибка: " + (e?.stack ?? e)); if (AUTH_ERROR.test(String(e?.message ?? e))) markDead(ROLES.memory.provider, e?.message); }
 await harness.close(context);
 process.exit(0);

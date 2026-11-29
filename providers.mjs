@@ -32,6 +32,7 @@ export const PRESETS = {
   xai: { title: "xAI (Grok)", main: "grok-4.7", smart: "grok-4.7", fast: "grok-4.3", opus: "grok-4.7", memory: "grok-4.3" },
   groq: { title: "Groq", main: "openai/gpt-oss-120b", smart: "openai/gpt-oss-120b", fast: "openai/gpt-oss-20b", opus: "openai/gpt-oss-120b", memory: "openai/gpt-oss-20b" },
   deepseek: { title: "DeepSeek", main: "deepseek-v4-pro", smart: "deepseek-v4-pro", fast: "deepseek-flash", opus: "deepseek-v4-pro", memory: "deepseek-flash" },
+  "opencode-go": { title: "OpenCode Go", main: "kimi-k3.1-pro", smart: "glm-5.3", fast: "deepseek-v4.1-flash", opus: "kimi-k3.1-pro", memory: "deepseek-v4.1-flash" },
   mistral: { title: "Mistral", main: "mistral-medium-latest", smart: "mistral-medium-latest", fast: "mistral-small-latest", opus: "magistral-medium-latest", memory: "mistral-small-latest" },
 };
 export const DEFAULT_PROVIDER = "anthropic";
@@ -96,8 +97,50 @@ export function loadRoles() {
   const { config, error } = readConfig();
   const warn = (m) => { try { fs.appendFileSync(`${APP}/errors.log`, `${new Date().toISOString()} models: ${m}\n`); } catch {} ; process.stderr.write(`pia: ${m}\n`); };
   if (error) warn(error);
-  try { return { roles: resolveRoles(error ? {} : config), config: error ? {} : config }; }
-  catch (e) { warn(`${e.message} — беру модели по умолчанию (Claude)`); return { roles: resolveRoles({}), config: {} }; }
+  let res;
+  try { res = { roles: resolveRoles(error ? {} : config), config: error ? {} : config }; }
+  catch (e) { warn(`${e.message} — беру модели по умолчанию (Claude)`); res = { roles: resolveRoles({}), config: {} }; }
+  res.moved = fallbackRoles(res.roles, res.config);
+  return res;
+}
+
+// ── Конфиг и доступность провайдеров ──
+// Записать models.json (прежний — в models.json.bak)
+export function writeModelsConfig(next) {
+  fs.mkdirSync(path.dirname(MODELS_FILE), { recursive: true });
+  if (fs.existsSync(MODELS_FILE)) fs.copyFileSync(MODELS_FILE, `${MODELS_FILE}.bak`);
+  fs.writeFileSync(MODELS_FILE, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
+}
+// Здоровье провайдеров: когда вход отвалился (подписка кончилась, ключ отозван) — 6 ч считаем недоступным, потом пробуем снова
+export const HEALTH_FILE = `${APP}/provider-health.json`;
+const DEAD_MS = 6 * 3600_000;
+export const readHealth = () => { try { return JSON.parse(fs.readFileSync(HEALTH_FILE, "utf8")); } catch { return {}; } };
+const writeHealth = (h) => { try { fs.writeFileSync(HEALTH_FILE, JSON.stringify(h, null, 2)); } catch {} };
+export const AUTH_ERROR = /\b(401|403)\b|unauthori[sz]ed|forbidden|invalid[ _-]?(api[ _-]?key|x-api-key|token|credential)|authentication|oauth|refresh token|token (has )?expired|subscription|credit balance|billing|payment required|\b402\b|no (stored )?credential|not logged in|нет доступа/i;
+export function markDead(provider, why = "") {
+  const h = readHealth(); h[provider] = { dead: Date.now(), why: String(why).slice(0, 300) }; writeHealth(h);
+}
+export function clearDead(provider) { const h = readHealth(); if (h[provider]) { delete h[provider]; writeHealth(h); } }
+export function isDead(provider, h = readHealth()) { return !!h[provider]?.dead && Date.now() - h[provider].dead < DEAD_MS; }
+// Есть ли вход: запись в auth.json или свой адрес в models.json (локальные — без ключа)
+export function hasAccess(provider, config = {}) {
+  if (config.providers?.[provider]) return true;
+  try { return !!JSON.parse(fs.readFileSync(AUTH_FILE, "utf8"))[provider]; } catch { return false; }
+}
+export const usable = (provider, config, h) => hasAccess(provider, config) && !isDead(provider, h);
+// Фоновые роли (помощники, память, сжатие), чей провайдер без доступа, — на модель того же уровня у провайдера главного.
+// Меняет roles на месте; возвращает { роль: бывший провайдер }. Вернулся доступ — следующая загрузка ролей вернёт как было.
+const TIER = { smart: "smart", opus: "opus", fast: "fast", memory: "memory", compact: "fast" };
+export function fallbackRoles(roles, config = {}) {
+  const h = readHealth(), moved = {};
+  const mp = roles.main.provider;
+  if (!usable(mp, config, h)) return moved;   // у главного самого нет доступа — перекладывать некуда
+  for (const r of Object.keys(TIER)) {
+    if (roles[r].provider === mp || usable(roles[r].provider, config, h)) continue;
+    moved[r] = roles[r].provider;
+    roles[r] = { provider: mp, modelId: PRESETS[mp]?.[TIER[r]] ?? roles.main.modelId, thinking: roles[r].thinking };
+  }
+  return moved;
 }
 export const ref = (role) => ({ provider: role.provider, modelId: role.modelId });
 

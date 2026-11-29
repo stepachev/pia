@@ -18,7 +18,17 @@ export const WORKDIR = `${APP}/pia`;
 export const MEMORY = `${WORKDIR}/память`;
 // Модели ролей: из ~/.pi-agent/models.json, без него — прежние Claude (Opus 5.5 / Sonnet 5.5 / Haiku 5.5).
 // ROLES.<роль> = { provider, modelId, thinking }; SONNET/OPUS/HAIKU — прежние имена (smart / opus / fast).
-export const { roles: ROLES, config: MODELS_CONFIG } = loadRoles();
+export const { roles: ROLES, config: MODELS_CONFIG, moved: ROLES_MOVED } = loadRoles();
+// Перечитать models.json и доступность провайдеров без перезапуска (объекты те же — меняем содержимое)
+export function refreshRoles() {
+  const next = loadRoles();
+  for (const k of Object.keys(MODELS_CONFIG)) delete MODELS_CONFIG[k];
+  Object.assign(MODELS_CONFIG, next.config);
+  Object.assign(ROLES, next.roles);
+  for (const k of Object.keys(ROLES_MOVED)) delete ROLES_MOVED[k];
+  Object.assign(ROLES_MOVED, next.moved);
+  return ROLES;
+}
 export const SONNET = ref(ROLES.smart);
 export const OPUS = ref(ROLES.opus);
 export const HAIKU = ref(ROLES.fast);

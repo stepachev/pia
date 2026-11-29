@@ -11,8 +11,9 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { DatabaseSync } from "node:sqlite";
 import { STREAM, RETRY, IDLE_MS, MAX_RESTARTS, activity, currentTool, judge, LIMITS } from "./guard.mjs";
-import { parseStop, APP, WORKDIR, MEMORY, ROLES, makeModels, Files, Web, Browser, Memory, ensureMemory } from "./shared.mjs";
-import { ref } from "./providers.mjs";
+import { parseStop, APP, WORKDIR, MEMORY, ROLES, ROLES_MOVED, MODELS_CONFIG, refreshRoles, makeModels, Files, Web, Browser, Memory, ensureMemory } from "./shared.mjs";
+import { ref, loadProvider, AUTH_ERROR, HEALTH_FILE, AUTH_FILE, MODELS_FILE } from "./providers.mjs";
+import { createSetup } from "./setup.mjs";
 import { isLimitError, limitResetAt, mainLimitLine, helperLimitLine, pauseLabel } from "./limit.mjs";
 import { buildMessage } from "./attachments.mjs";
 import { imageTrimHook, flatContent, imageTokensOf, makePathResolver } from "./image-context.mjs";
@@ -599,6 +600,47 @@ export async function openCore() {
   if (!feed.exists) { feed.backfill(await scan(undefined)); feed.rewrite(); }
   else { feed.load(); await catchUp(); }
 
+  // ── Модели ролей на лету: «провайдер»/«модель» в чате, отвалившийся вход (provider-health.json) ──
+  let reconfigure = false;
+  const ROLE_WORDS = { smart: "помощники", opus: "помощники", fast: "помощники", memory: "память", compact: "память" };
+  const pTitle = (id) => ({ anthropic: "Claude", "openai-codex": "ChatGPT", openai: "OpenAI", "opencode-go": "OpenCode Go", openrouter: "OpenRouter", google: "Gemini" })[id] ?? MODELS_CONFIG.providers?.[id]?.name ?? id;
+  let movedSaid = (() => { try { return JSON.parse(fs.readFileSync(HEALTH_FILE, "utf8"))._said ?? "{}"; } catch { return "{}"; } })();
+  function sayMoved() {
+    const now = JSON.stringify(ROLES_MOVED);
+    if (now === movedSaid) return;
+    const prev = JSON.parse(movedSaid);
+    movedSaid = now;
+    try { const h = JSON.parse(fs.existsSync(HEALTH_FILE) ? fs.readFileSync(HEALTH_FILE, "utf8") : "{}"); h._said = now; fs.writeFileSync(HEALTH_FILE, JSON.stringify(h, null, 2)); } catch {}
+    const what = (m) => [...new Set(Object.keys(m).map((r) => ROLE_WORDS[r]))].join(" и ");
+    const froms = [...new Set(Object.values(ROLES_MOVED))];
+    if (froms.length) feed.addService(`${froms.map(pTitle).join(", ")} недоступен — ${what(ROLES_MOVED)} теперь на ${pTitle(ROLES.main.provider)}.`);
+    else if (Object.keys(prev).length) feed.addService(`${[...new Set(Object.values(prev))].map(pTitle).join(", ")} снова доступен — ${what(prev)} вернулись.`);
+  }
+  async function applyRoles() {
+    refreshRoles();
+    const { clampThinkingLevel } = await import("@earendil-works/pi-ai");
+    for (const r of Object.keys(ROLES)) {
+      let m = models.getModel(ROLES[r].provider, ROLES[r].modelId);
+      if (!m) {
+        try { models.setProvider(await loadProvider(ROLES[r].provider, MODELS_CONFIG)); } catch (e) { logErr("models", e); }
+        m = models.getModel(ROLES[r].provider, ROLES[r].modelId);
+      }
+      if (m) ROLES[r].thinking = clampThinkingLevel(m, ROLES[r].thinking);
+      else logErr("models", `роль ${r}: нет модели «${ROLES[r].modelId}» у «${ROLES[r].provider}»`);
+    }
+    const changed = agent.model.provider !== ROLES.main.provider || agent.model.modelId !== ROLES.main.modelId || agent.thinkingLevel !== ROLES.main.thinking;
+    agent.model = ref(ROLES.main); agent.thinkingLevel = ROLES.main.thinking;
+    if (changed) { if (busy) reconfigure = true; else await chat.configure({ model: agent.model, thinkingLevel: agent.thinkingLevel }, context); }
+    sayMoved();
+  }
+  const setup = createSetup({ feed, getRoles: () => ROLES, onRolesChanged: applyRoles, isBusy: () => busy, log: (e) => logErr("setup", e) });
+  // Раз в минуту: поменялись входы, models.json или здоровье провайдеров (разбор памяти пометил отвалившийся) — перечитать роли
+  const stamp = () => [HEALTH_FILE, AUTH_FILE, MODELS_FILE].map((f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } }).join();
+  let lastStamp = stamp();
+  const rolesTimer = setInterval(() => { const st = stamp(); if (st !== lastStamp) { lastStamp = st; applyRoles().catch((e) => logErr("roles", e)); } }, 60_000);
+  rolesTimer.unref?.();
+  sayMoved();
+
   // ── Состояние главного: отвечает ли сейчас, чем занят ──
   let busy = false, stopping = false, label = "думаю", startedAt = 0, toolRunning = false, tool = null;
   let queue = [], extra = [];
@@ -730,13 +772,14 @@ export async function openCore() {
       if (!closing) {   // при перезапуске службы строку о прерванном ответе пишет close()
         logErr("turn", err);
         if (isLimitError(msg)) await haltOnLimit(limitResetAt(msg));
-        else feed.addService("Ошибка: " + msg);
+        else feed.addService("Ошибка: " + msg + (AUTH_ERROR.test(msg) ? "\n\nПохоже, вход отвалился. Напиши «провайдер» — подключу заново или другого." : ""));
       }
     }
     finally {
       await catchUp();   // watch мог отстать — дочитать записи до конца хода, чтобы ответ не потерял ключ потока
       busy = false; stopping = false; queue = []; extra = []; toolRunning = false; lastActive = Date.now();
       feed.endTurn(); emitLive(true);
+      if (reconfigure) { reconfigure = false; chat.configure({ model: agent.model, thinkingLevel: agent.thinkingLevel }, context).catch((e) => logErr("configure", e)); }
     }
   }
   // Отчёты фоновых помощников отдаём главному, когда он свободен; из helpers.json убираем только после этого
@@ -786,6 +829,7 @@ export async function openCore() {
     const onlyContextImages = images.every((f) => /(^|\/)context-[^/]*$/.test(String(f)));
     const stopCmd = onlyContextImages && !tokens.length ? parseStop(own) : null;
     if (stopCmd) {
+      setup.cancel();
       const item = feed.addUser({ text, source });
       const list = await stopHelpers(stopCmd.all ? null : stopCmd.n);
       const wasBusy = busy;
@@ -806,6 +850,8 @@ export async function openCore() {
       stop();
       return item;
     }
+    // «провайдер», «модель» и ответы в их выборе — без модели (setup.mjs)
+    if (onlyContextImages && !tokens.length) { const it = await setup.intercept(own, source); if (it) return it; }
     if (!busy && ["/compact", "/сжать"].includes(line)) { const item = feed.addUser({ text, source }); compact(); return item; }
     // Картинки из окна pia — пометками «[картинка N]» в конце текста (как вставка в терминале)
     const tok = new Map(tokens);
@@ -899,7 +945,7 @@ export async function openCore() {
     async close() {
       if (busy && !closing) { try { feed.addService("pia перезапустилась — ответ прерван, напиши ещё раз."); } catch {} }
       closing = true;
-      clearInterval(helpersTimer); clearInterval(watchdogTimer); clearInterval(idleTimer);
+      clearInterval(helpersTimer); clearInterval(watchdogTimer); clearInterval(idleTimer); clearInterval(rolesTimer);
       await watch.stop().catch(() => {});
       await harness.close(context);
       await closeMcp();
