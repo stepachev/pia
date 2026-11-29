@@ -210,11 +210,10 @@ export function createSetup({ feed, getRoles, onRolesChanged, isBusy = () => fal
         const entry = { name, baseUrl, api: "openai-completions", models: found.map((id) => ({ id, input: ["text"], contextWindow: 32768 })) };
         writeModelsConfig({ ...cfg, providers: { ...(cfg.providers ?? {}), [kind]: entry } });
         const main = getRoles().main;
-        if (!hasAccess(main.provider, cfg) || isDead(main.provider)) {
-          const c2 = readConfig().config; writeModelsConfig({ ...c2, provider: kind, roles: { main: model } });
-        }
+        const first = !hasAccess(main.provider, cfg) || isDead(main.provider);
+        if (first) { const c2 = readConfig().config; writeModelsConfig({ ...c2, provider: kind, roles: { main: model } }); }
         await onRolesChanged();
-        say(`${name} подключена (${found.length} ${found.length === 1 ? "модель" : "моделей"}). Выбрать её главной — напиши «модель».\nМаленьким локальным моделям тяжело с инструментами и браузером — для этого лучше облачная.`);
+        say(first ? `Готово, ${name} подключена. Пиши!` : `${name} подключена. Переключиться на неё — напиши «модель».`);
       };
       await save(found[0]);
     }
