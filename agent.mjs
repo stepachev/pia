@@ -188,7 +188,13 @@ function onItem(it, instant = false) {
   } else if (it.role === "report") {
     finishCur(); block([dim(clipEnd(`помощник #${it.n ?? "?"} закончил: ${it.title ?? ""}`, cols()))]);
   } else if (it.role === "assistant") {
-    if (it.service) { finishCur(); block([dim(clipEnd(String(it.text).split("\n")[0], cols()))]); return; }
+    // служебное: одна строка — серым; списки выбора («провайдер», «модель») — целиком, ссылки не обрезаем
+    if (it.service) {
+      finishCur();
+      const lines = String(it.text).split("\n");
+      block(lines.length === 1 ? [dim(clipEnd(lines[0], cols()))] : lines.map((l) => (/https?:\/\//.test(l) ? l : clipEnd(l, cols()))));
+      return;
+    }
     if (it.stream && cur?.key === it.stream) {
       if (it.text.startsWith(cur.target.trimEnd())) cur.target = it.text;
       else { finishCur(); renderedKeys.delete(it.stream); cur = newCur(it.stream, it.text); }

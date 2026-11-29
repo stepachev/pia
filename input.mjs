@@ -119,7 +119,8 @@ export class Editor {
     const histText = this.expand(this.g.map((ch) => this.images.has(ch) ? q(this.images.get(ch)) : ch).join(""));
     const pastes = new Map([...this.pastes].filter(([t]) => raw.includes(t)));
     this.pastes.clear();
-    if (this.history[this.history.length - 1] !== histText) {
+    // похоже на ключ, код или адрес входа (одно длинное слово без пробелов) — в историю не пишем
+    if (!/^\S{20,}$/.test(histText.trim()) && this.history[this.history.length - 1] !== histText) {
       this.history.push(histText); this.history = this.history.slice(-200);
       try { fs.writeFileSync(this.historyFile, JSON.stringify(this.history)); } catch {}
     }
