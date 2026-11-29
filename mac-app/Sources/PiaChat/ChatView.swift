@@ -597,28 +597,31 @@ struct StatusLine: View {
 struct AttachmentsRow: View {
     @Bindable var model: ChatModel
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(model.attachments) { a in
-                    switch a {
-                    case .image(_, let p):
-                        Thumb(path: p, maxPixel: 200, height: ContextPill.height, maxWidth: 64, corner: ContextPill.height / 2)
-                            .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { model.zoomImage = p } }
-                            .transition(.scale(scale: 0.8).combined(with: .opacity))
-                    case .context(_, let c):
-                        HStack(spacing: 6) {
-                            ContextPill(label: ContextFormat.label(c), bundleId: c.bundleId, compact: false)
-                            if let s = c.screenshotPath, FileManager.default.fileExists(atPath: s) {
-                                Thumb(path: s, maxPixel: 200, height: ContextPill.height, maxWidth: 64, corner: ContextPill.height / 2)
-                                    .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { model.zoomImage = s } }
-                            }
-                        }
+        // без горизонтальной прокрутки: ряд по ширине окна, в узком окне сокращается подпись пилюли, миниатюры и крестик целые
+        HStack(spacing: 8) {
+            ForEach(model.attachments) { a in
+                switch a {
+                case .image(_, let p):
+                    Thumb(path: p, maxPixel: 200, height: ContextPill.height, maxWidth: 64, corner: ContextPill.height / 2)
+                        .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { model.zoomImage = p } }
+                        .fixedSize().layoutPriority(1)
                         .transition(.scale(scale: 0.8).combined(with: .opacity))
+                case .context(let id, let c):
+                    HStack(spacing: 6) {
+                        ContextPill(label: ContextFormat.label(c), bundleId: c.bundleId, compact: false) {
+                            _ = withAnimation(.easeOut(duration: 0.15)) { model.attachments.removeAll { $0.id == id } }
+                        }
+                        if let s = c.screenshotPath, FileManager.default.fileExists(atPath: s) {
+                            Thumb(path: s, maxPixel: 200, height: ContextPill.height, maxWidth: 64, corner: ContextPill.height / 2)
+                                .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { model.zoomImage = s } }
+                                .fixedSize().layoutPriority(1)
+                        }
                     }
+                    .transition(.scale(scale: 0.8).combined(with: .opacity))
                 }
             }
         }
-        .scrollClipDisabled()
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -627,6 +630,8 @@ struct ContextPill: View {
     let label: String
     let bundleId: String?
     var compact: Bool
+    var onRemove: (() -> Void)? = nil   // крестик: убрать контекст, не трогая набранное
+    @State private var xHover = false
 
     var body: some View {
         HStack(spacing: 6) {
@@ -643,6 +648,17 @@ struct ContextPill: View {
                 .truncationMode(.middle)
                 // не fixedSize: пилюля с длинным заголовком (до 360) не держит ширину ленты — в узком окне сокращается «…»
                 .modifier(CappedWidth(max: 360))
+            if let onRemove {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Color.primary.opacity(xHover ? 0.75 : 0.4))
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+                    .onHover { xHover = $0 }
+                    .onTapGesture(perform: onRemove)
+                    .help("Убрать контекст")
+                    .padding(.trailing, -4)
+            }
         }
         .padding(.horizontal, 9)
         .padding(.vertical, compact ? 4 : 0)
