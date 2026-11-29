@@ -34,6 +34,7 @@ struct ChatView: View {
                 // поэтому выделению текста в сообщениях полоса не мешает
                 // прозрачная область-хват: лента идёт под ней на всю высоту, отдельной плашки и разделителя нет
                 feed
+                    .background(FeedMarker())
                     .overlay(alignment: .top) {
                         GrabStrip().frame(height: ChatView.dragStrip)
                     }

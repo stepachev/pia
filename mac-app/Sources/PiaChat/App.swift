@@ -72,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var shiftMonitor: RightShiftDoubleTapMonitor?
     var optionMonitor: RightOptionDoubleTapMonitor?
     var edgeMonitor: EdgeHoverMonitor?
+    var twoFingerDrag: TwoFingerDrag?
     /// окно выехало от правого края: место не запоминаем, прячется обратно вправо
     var edgeShown = false
     private var edgeAnimating = false
@@ -316,6 +317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func buildPanel() {
         panel = PiaPanel()
         panel.delegate = self
+        twoFingerDrag = TwoFingerDrag(panel: panel)
         panel.mouseGuard = StuckMouseGuard(panel: panel)
         panel.mouseGuard?.start()
         panel.onMouseWhileInactive = { [weak self] how in self?.activateFromMouse(how) }
