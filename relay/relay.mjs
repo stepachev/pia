@@ -84,7 +84,7 @@ function makeMcp(client) {
   return mcp;
 }
 
-export async function handle(msg) {   // export — для проверки (tests)
+async function handle(msg) {
   const client = (() => { try { return decodeURIComponent(msg.headers?.["x-pia-client"] || "") || "агент"; } catch { return "агент"; } })();
   const mcp = makeMcp(client);
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
