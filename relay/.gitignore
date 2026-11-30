@@ -3,3 +3,4 @@ relay.log
 relay.out
 .wrangler
 .dev.vars
+worker/wrangler.toml

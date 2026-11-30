@@ -1,4 +1,4 @@
-// Мост pia ↔ посредник в Cloudflare (pia-relay.stpchv.workers.dev).
+// Мост pia ↔ свой посредник в Cloudflare (адрес и ключ — в secrets/relay.json, в git их нет).
 // Держит исходящий WebSocket к воркеру; запросы агентов к /mcp/<ключ> приходят сюда,
 // обрабатываются MCP-сервером (умения ask_pia, pia_result) и уходят в службу pia на 127.0.0.1.
 // Запускается внутри службы pia (daemon.mjs → startRelay), отдельного процесса нет. Включено, если есть secrets/relay.json.
@@ -9,7 +9,6 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { z } from "zod";
 
 const APP = `${os.homedir()}/.pi-agent`;
-const RELAY_URL = process.env.PIA_RELAY_URL || "wss://pia-relay.stpchv.workers.dev/connect";
 const LOG = `${APP}/relay/relay.log`;
 const log = (s) => { try { fs.appendFileSync(LOG, `${new Date().toISOString()} ${s}\n`); } catch {} };
 const secrets = () => JSON.parse(fs.readFileSync(`${APP}/secrets/relay.json`, "utf8"));
@@ -106,7 +105,7 @@ export function startRelay() {
 }
 function connect() {
   let ws, ping, lastPong = Date.now(), drop = () => {};
-  try { ws = new WebSocket(`${RELAY_URL}?key=${encodeURIComponent(secrets().pia_key)}`); }
+  try { const sec = secrets(); ws = new WebSocket(`${process.env.PIA_RELAY_URL || sec.url.replace(/^http/, "ws") + "/connect"}?key=${encodeURIComponent(sec.pia_key)}`); }
   catch (e) { log(`ошибка: ${e.message}`); return setTimeout(connect, backoff); }
   ws.onopen = () => { backoff = 1000; log("на связи"); lastPong = Date.now();
     ping = setInterval(() => {

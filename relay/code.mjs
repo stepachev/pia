@@ -4,8 +4,8 @@
 // node relay/code.mjs revoke ID — отключить агента
 import fs from "node:fs";
 import os from "node:os";
-const key = JSON.parse(fs.readFileSync(`${os.homedir()}/.pi-agent/secrets/relay.json`, "utf8")).pia_key;
-const base = "https://pia-relay.stpchv.workers.dev/admin";
+const sec = JSON.parse(fs.readFileSync(`${os.homedir()}/.pi-agent/secrets/relay.json`, "utf8"));
+const key = sec.pia_key, base = `${sec.url}/admin`;
 const [cmd, id] = process.argv.slice(2);
 const h = { authorization: `Bearer ${key}` };
 if (cmd === "list") {

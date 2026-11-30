@@ -1,4 +1,4 @@
-// Посредник pia в Cloudflare. Вход как у Yab: агент подключается к https://pia-relay.stpchv.workers.dev/mcp,
+// Посредник pia в Cloudflare. Вход как у Yab: агент подключается к https://<воркер>/mcp,
 // открывается страница входа, туда вводится код, который pia говорит в окне (relay/code.mjs → /admin/code).
 // pia на Mac держит сюда WebSocket (/connect?key=PIA_KEY); запросы агентов пересылаются в pia.
 import { DurableObject } from "cloudflare:workers";
@@ -62,7 +62,9 @@ const site = {
   },
 };
 
-export default new OAuthProvider({
+// адрес воркера берётся из запроса — в коде нет ничего личного
+let provider;
+const makeProvider = (origin) => new OAuthProvider({
   apiRoute: "/mcp",
   // имя агента (из входа) — мосту, чтобы в окне было видно, кто спрашивает
   apiHandler: { fetch: (req, env, ctx) => { const r = new Request(req); r.headers.set("x-pia-client", encodeURIComponent(ctx.props?.client || "агент")); return relay(env).fetch(r); } },
@@ -71,9 +73,10 @@ export default new OAuthProvider({
   tokenEndpoint: "/token",
   clientRegistrationEndpoint: "/register",
   scopesSupported: ["pia"],
-  resourceMetadata: { resource: "https://pia-relay.stpchv.workers.dev/mcp" },
+  resourceMetadata: { resource: `${origin}/mcp` },
   accessTokenTTL: 30 * 24 * 3600,
 });
+export default { fetch: (req, env, ctx) => (provider ??= makeProvider(new URL(req.url).origin)).fetch(req, env, ctx) };
 
 export class Relay extends DurableObject {
   constructor(ctx, env) {
