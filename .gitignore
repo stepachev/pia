@@ -8,6 +8,10 @@
 !/*.sh
 !/README*
 !/docs/
+!/relay/*.mjs
+!/relay/package.json
+!/relay/worker/worker.js
+!/relay/worker/wrangler.toml
 !/docs/*.md
 !/launchd/*.plist
 !/launchd/*.plist.template

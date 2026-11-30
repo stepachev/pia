@@ -77,6 +77,8 @@ try {
   // сообщениях — старше 3 дней удаляем (через минуту после запуска и раз в 6 часов)
   setTimeout(cleanImages, 60_000).unref(); setInterval(cleanImages, 6 * 3600_000).unref();
   keepAwake.start();
+  // Доступ извне (агенты и другие устройства) через посредника в Cloudflare — relay/relay.mjs; сбой моста службу не роняет
+  import("./relay/relay.mjs").then((m) => m.startRelay()).catch((e) => log(`мост relay не запустился: ${e?.message ?? e}`));
   log(`готов: 127.0.0.1:${port}, запуск ${Date.now() - t0} мс`);
 } catch (e) {
   log(`не запустился: ${e?.stack ?? e}`);
