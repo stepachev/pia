@@ -1,0 +1,15 @@
+name = "pia-relay"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[[durable_objects.bindings]]
+name = "RELAY"
+class_name = "Relay"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Relay"]
+
+[[kv_namespaces]]
+binding = "OAUTH_KV"
+id = "<id из wrangler kv namespace create OAUTH_KV>"

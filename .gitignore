@@ -11,7 +11,7 @@
 !/relay/*.mjs
 !/relay/package.json
 !/relay/worker/worker.js
-!/relay/worker/wrangler.toml
+!/relay/worker/wrangler.example.toml
 !/docs/*.md
 !/launchd/*.plist
 !/launchd/*.plist.template
