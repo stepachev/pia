@@ -64,7 +64,8 @@ const site = {
 
 export default new OAuthProvider({
   apiRoute: "/mcp",
-  apiHandler: { fetch: (req, env) => relay(env).fetch(req) },
+  // имя агента (из входа) — мосту, чтобы в окне было видно, кто спрашивает
+  apiHandler: { fetch: (req, env, ctx) => { const r = new Request(req); r.headers.set("x-pia-client", encodeURIComponent(ctx.props?.client || "агент")); return relay(env).fetch(r); } },
   defaultHandler: site,
   authorizeEndpoint: "/authorize",
   tokenEndpoint: "/token",
@@ -106,15 +107,16 @@ export class Relay extends DurableObject {
       await this.ctx.storage.put("code", c);
       return new Response("Код не подошёл", { status: 403 });
     }
-    const ws = this.ctx.getWebSockets()[0];
+    // живой мост — тот, что пинговал за последние 75 с (Mac мог уснуть, не закрыв соединение)
+    const ws = this.ctx.getWebSockets().find((w) => { const t = this.ctx.getWebSocketAutoResponseTimestamp(w); return t && Date.now() - t.getTime() < 75_000; });
     if (!ws) return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "pia сейчас не на связи (Mac выключен или спит)" } }, { status: 503 });
     const id = crypto.randomUUID();
     const headers = {};
-    for (const k of ["content-type", "accept", "mcp-session-id", "mcp-protocol-version", "last-event-id"]) { const v = req.headers.get(k); if (v) headers[k] = v; }
+    for (const k of ["x-pia-client", "content-type", "accept", "mcp-session-id", "mcp-protocol-version", "last-event-id"]) { const v = req.headers.get(k); if (v) headers[k] = v; }
     const body = req.method === "GET" || req.method === "HEAD" ? null : await req.text();
     const answer = new Promise((resolve) => {
       const t = setTimeout(() => { this.pending.delete(id); resolve({ status: 504, headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "pia не ответила вовремя" } }) }); }, 15 * 60_000);
-      this.pending.set(id, (r) => { clearTimeout(t); resolve(r); });
+      this.pending.set(id, { ws, done: (r) => { clearTimeout(t); resolve(r); } });
     });
     ws.send(JSON.stringify({ id, method: req.method, headers, body }));
     const r = await answer;
@@ -122,8 +124,13 @@ export class Relay extends DurableObject {
   }
   async webSocketMessage(ws, msg) {
     let r; try { r = JSON.parse(msg); } catch { return; }
-    const done = this.pending.get(r?.id);
-    if (done) { this.pending.delete(r.id); done(r); }
+    const p = this.pending.get(r?.id);
+    if (p) { this.pending.delete(r.id); p.done(r); }
   }
-  async webSocketClose(ws, code) { try { ws.close(code, "закрыто"); } catch {} }
+  // связь с Mac оборвалась — ответить ждущим агентам сразу, а не через 15 минут
+  failPending(ws) {
+    for (const [id, p] of this.pending) if (p.ws === ws) { this.pending.delete(id); p.done({ status: 503, headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "связь с pia оборвалась (перезапуск или Mac уснул), повтори запрос" } }) }); }
+  }
+  async webSocketClose(ws, code) { this.failPending(ws); try { ws.close(code, "закрыто"); } catch {} }
+  async webSocketError(ws) { this.failPending(ws); }
 }
