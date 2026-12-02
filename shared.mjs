@@ -91,13 +91,31 @@ export const Files = defineExtension({ name: "files", tools: [
   bashTool(),
 ] });
 
-// ── Интернет (бесплатно, DuckDuckGo) ──────────────────────
+// ── Интернет (Google через Yab, запасной — DuckDuckGo) ─────
+const GOOGLE_SCRIPT = (q) => `const t=open("https://www.google.com/");let h;try{h=String(t.fetch("https://www.google.com/search?q="+encodeURIComponent(${JSON.stringify(q)})+"&hl=ru&num=10"));}finally{t.close();}
+const strip=s=>s.replace(/<[^>]+>/g,"").replace(/&amp;/g,"&").replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&nbsp;/g," ").replace(/\\s+/g," ").trim();
+const re=/<a[^>]+href="(https?:\\/\\/(?!www\\.google\\.|maps\\.google|support\\.google|accounts\\.google)[^"]+)"[^>]*>(?:(?!<\\/a>)[\\s\\S])*?<h3[^>]*>([\\s\\S]*?)<\\/h3>/g;let m,res=[],seen=new Set();
+while((m=re.exec(h))&&res.length<8){const url=m[1].replace(/&amp;/g,"&");if(seen.has(url))continue;seen.add(url);const rest=h.slice(re.lastIndex,re.lastIndex+6000);const sm=rest.match(/class="[^"]*VwiC3b[^"]*"[^>]*>([\\s\\S]*?)<\\/div>/);res.push((res.length+1)+". "+strip(m[2])+"\\n"+url+"\\n"+(sm?strip(sm[1]).slice(0,300):""));}
+return res.join("\\n\\n")||"none";`;
+function googleViaYab(query, sec = 30) {
+  return new Promise((resolve) => {
+    const p = spawn("yab", ["exec", "-", "--timeout", String(sec), "--output-limit", "12000"], { env: { ...process.env, PATH: `${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:${process.env.PATH}` } });
+    let out = ""; const hard = setTimeout(() => { try { p.kill("SIGKILL"); } catch {} resolve(""); }, (sec + 10) * 1000);
+    p.stdout.on("data", (d) => (out += d));
+    p.on("close", (code) => { clearTimeout(hard); resolve(code ? "" : out.replace(/\n?\(\d+ steps?\)\s*$/, "")); });
+    p.on("error", () => { clearTimeout(hard); resolve(""); });
+    p.stdin.on("error", () => {}); p.stdin.end(GOOGLE_SCRIPT(query));
+  });
+}
 const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Safari/605.1.15";
 const decode = (s) => s.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
 export const Web = defineExtension({ name: "web", tools: [
   defineTool({
     name: "web_search", description: "Поиск в интернете.", parameters: obj({ query: str() }), replay: "safe",
     execute: async ({ query }) => {
+      // Основной путь — Google через Yab (DuckDuckGo провайдер на Бали блокирует, а без браузера он ещё и даёт капчу).
+      const g = await googleViaYab(query).catch(() => "");
+      if (g && !/^(Ошибка|НУЖЕН|Yab недоступен)/.test(g) && g.trim() !== "none") return text(g.trim());
       const r = await fetch("https://lite.duckduckgo.com/lite/", { signal: AbortSignal.timeout(LIMITS.web.def * 1000), method: "POST", headers: { "User-Agent": UA, "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ q: query, kl: "ru-ru" }) });
       const html = await r.text();
       const links = [...html.matchAll(/<a[^>]+href="([^"]+)"[^>]*class='result-link'>([\s\S]*?)<\/a>/g)];
