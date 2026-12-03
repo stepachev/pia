@@ -10,6 +10,7 @@ import { loadMcp, closeMcp, hasMcpServer } from "./mcp.mjs";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import { STREAM, RETRY, IDLE_MS, MAX_RESTARTS, activity, currentTool, judge, LIMITS } from "./guard.mjs";
 import { parseStop, APP, WORKDIR, MEMORY, ROLES, ROLES_MOVED, MODELS_CONFIG, refreshRoles, makeModels, Files, Web, Browser, Memory, ensureMemory } from "./shared.mjs";
 import { ref, loadProvider, AUTH_ERROR, HEALTH_FILE, AUTH_FILE, MODELS_FILE } from "./providers.mjs";
@@ -456,11 +457,59 @@ function pastConvs() {
 }
 let pastDb;
 function pastRows(sql, ...args) {
-  if (!pastDb) {
-    pastDb = new DatabaseSync(`${APP}/memory.sqlite`, { readOnly: true });
-    pastDb.function("low", { deterministic: true }, (t) => String(t ?? "").toLowerCase().replace(/ё/g, "е"));   // lower() в SQLite не знает кириллицу
-  }
+  pastDb ??= new DatabaseSync(`${APP}/memory.sqlite`, { readOnly: true });
   return pastDb.prepare(sql).all(...args);
+}
+// Поиск идёт в отдельном потоке со своим пределом памяти и сроком: служба не замирает и не падает,
+// даже если история вырастет. Ищем внутри SQLite (instr — без копий записей в JS): регистр кириллицы
+// SQLite не знает, поэтому каждое слово ищем в формах «слово / Слово / СЛОВО» и с ё. Наружу — только
+// 40 лучших записей (по числу совпавших слов), картинки вырезаны.
+const PAST_WORKER = `
+const { parentPort, workerData: w } = require("node:worker_threads");
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(w.file, { readOnly: true });
+const forms = (x) => { const s = new Set(); for (const v of [x, x.replace(/е/g, "ё")]) { s.add(v); s.add(v[0].toUpperCase() + v.slice(1)); s.add(v.toUpperCase()); } return [...s]; };
+const args = []; const hits = w.words.map((x) => { const f = forms(x); args.push(...f); return "((" + f.map(() => "instr(record, ?) > 0").join(" or ") + "))"; });
+const convIn = "conversation_id in (" + w.convs.map(() => "?").join(",") + ") and json_extract(record,'$.kind') in ('pi.user','pi.assistant','pi.tool-result')";
+const found = new Map(db.prepare("select id, s from (select id, " + hits.join(" + ") + " as s from entries where " + convIn + ") where s > 0 order by s desc, id desc limit 40")
+  .all(...args, ...w.convs).map((r) => [r.id, r.s]));
+// Текст на картинках (ocr.sqlite, см. ocr-index.mjs): счёт записи = слова из текста сообщения и с картинок вместе.
+const ocr = new Map();
+try {
+  const o = new DatabaseSync(w.ocr, { readOnly: true });
+  const oargs = []; const ohits = w.words.map((x) => { const f = forms(x); oargs.push(...f); return "((" + f.map(() => "instr(text, ?) > 0").join(" or ") + "))"; });
+  for (const r of o.prepare("select entry_id id, group_concat(text, char(10)) text, max(" + ohits.join(" + ") + ") s from ocr where text != '' group by entry_id having s > 0 order by s desc, id desc limit 200").all(...oargs))
+    ocr.set(r.id, r);
+  o.close();
+} catch {}
+if (ocr.size) {
+  const inConv = db.prepare("select id from entries where id = ? and " + convIn);
+  for (const [id, r] of ocr) {
+    if (!inConv.get(id, ...w.convs)) { ocr.delete(id); continue; }
+    const whole = (db.prepare("select " + hits.join(" + ") + " s from entries where id = ?").get(...args, id)?.s ?? 0);
+    const both = w.words.filter((x) => forms(x).some((f) => r.text.includes(f))).length;
+    found.set(id, Math.max(found.get(id) ?? 0, Math.min(w.words.length, whole + both)));
+  }
+}
+const best = [...found].sort((a, b) => b[1] - a[1] || b[0] - a[0]).slice(0, 40);
+const get = db.prepare("select record from entries where id = ?");
+parentPort.postMessage(best.map(([id]) => { const e = JSON.parse(get.get(id).record), m = e.model?.[0];
+  const content = Array.isArray(m?.content) ? m.content.map((x) => x?.type === "image" ? { type: "image" } : x) : m?.content;
+  let pic = "";
+  const t = ocr.get(id)?.text;
+  if (t) { const flat = t.replace(/\\s+/g, " "); let at = -1; for (const x of w.words) for (const f of forms(x)) { const i = flat.indexOf(f); if (i >= 0 && (at < 0 || i < at)) at = i; }
+    pic = flat.slice(Math.max(0, at - 60), Math.max(0, at - 60) + 240); }
+  return { id, record: JSON.stringify({ kind: e.kind, pic, model: [{ content, timestamp: m?.timestamp }] }) }; }));
+db.close();
+`;
+function pastSearchRows(convs, words) {
+  return new Promise((resolve, reject) => {
+    const wk = new Worker(PAST_WORKER, { eval: true, workerData: { file: `${APP}/memory.sqlite`, ocr: `${APP}/ocr.sqlite`, convs, words }, resourceLimits: { maxOldGenerationSizeMb: 256 } });
+    const timer = setTimeout(() => { wk.terminate(); reject(new Error("поиск дольше 20 с")); }, 20_000);
+    wk.once("message", (rows) => { clearTimeout(timer); resolve(rows); wk.terminate(); });
+    wk.once("error", (e) => { clearTimeout(timer); reject(e); });
+    wk.once("exit", (code) => { clearTimeout(timer); reject(new Error(`поиск оборвался (код ${code})`)); });
+  });
 }
 const pastDate = (ts) => ts ? new Date(ts).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
 function pastLine(r, max = 400) {
@@ -468,7 +517,25 @@ function pastLine(r, max = 400) {
   const who = e.kind === "pi.user" ? "Пользователь" : e.kind === "pi.assistant" ? "Главный" : e.kind === "pi.tool-result" ? "  (результат)" : null;
   if (!who) return null;
   const t = flat(m?.content).replace(/\s+/g, " ").trim();
-  return t ? `#${r.id} ${pastDate(m?.timestamp)} ${who}: ${t.slice(0, max)}${t.length > max ? "…" : ""}` : null;
+  const pic = e.pic ? ` [текст на картинке: …${e.pic}…]` : "";
+  if (pic) max = Math.min(max, 200);
+  return t || pic ? `#${r.id} ${pastDate(m?.timestamp)} ${who}: ${t.slice(0, max)}${t.length > max ? "…" : ""}${pic}` : null;
+}
+// Текст на картинках записи (ocr.sqlite) — для past_read
+let ocrDb;
+function pastOcr(id, max) {
+  try {
+    ocrDb ??= new DatabaseSync(`${APP}/ocr.sqlite`, { readOnly: true });
+    const t = ocrDb.prepare("select group_concat(text, char(10)) t from ocr where entry_id = ? and text != ''").get(id)?.t?.replace(/\s+/g, " ").trim();
+    return t ? ` [текст на картинке: ${t.slice(0, max)}${t.length > max ? "…" : ""}]` : "";
+  } catch { ocrDb = undefined; return ""; }
+}
+// Распознать текст на новых картинках истории — отдельным процессом, не чаще раза в 10 с
+let ocrKick = null;
+function kickOcrIndex() {
+  if (process.env.PIA_HOME || ocrKick) return;
+  ocrKick = setTimeout(() => { ocrKick = null; spawn(process.execPath, [new URL("./ocr-index.mjs", import.meta.url).pathname], { detached: true, stdio: "ignore", env: { ...process.env, NODE_NO_WARNINGS: "1" } }).unref(); }, 5000);
+  ocrKick.unref?.();
 }
 const Past = defineExtension({ name: "past", tools: [
   defineTool({
@@ -479,13 +546,11 @@ const Past = defineExtension({ name: "past", tools: [
       const convs = pastConvs();
       const words = String(query).toLowerCase().replace(/ё/g, "е").split(/[\s,]+/).filter((w) => w.length > 1).map((w) => w.length > 5 ? w.slice(0, -2) : w).slice(0, 8);
       if (!convs.length || !words.length) return ok("Прошлых разговоров нет или пустой запрос.");
-      const where = words.map(() => "instr(low(record), ?) > 0").join(" or ");
-      const rows = pastRows(`select id, record from entries where conversation_id in (${convs.map(() => "?").join(",")})
-        and json_extract(record,'$.kind') in ('pi.user','pi.assistant','pi.tool-result') and (${where}) order by id desc limit 300`, ...convs, ...words);
-      const scored = rows.map((r) => { const low = r.record.toLowerCase().replace(/ё/g, "е"); return { r, s: words.filter((w) => low.includes(w)).length }; })
-        .sort((a, b) => b.s - a.s || b.r.id - a.r.id);
+      let rows;
+      try { rows = await pastSearchRows(convs, words); }
+      catch (e) { logErr("past_search", e); return ok(`Поиск не удался: ${e?.message ?? e}. Попробуй запрос короче.`); }
       const out = []; let size = 0;
-      for (const { r } of scored) { const l = pastLine(r, 300); if (!l) continue; if (size + l.length > PAST_MAX) break; out.push(l); size += l.length; }
+      for (const r of rows) { const l = pastLine(r, 300); if (!l) continue; if (size + l.length > PAST_MAX) break; out.push(l); size += l.length; }
       return ok(out.length ? out.join("\n") : "Ничего не нашлось.");
     },
   }),
@@ -501,7 +566,7 @@ const Past = defineExtension({ name: "past", tools: [
       const before = pastRows(`select id, record from entries where conversation_id = ? and id < ? and ${kinds} order by id desc limit 5`, conv, Number(id)).reverse();
       const after = pastRows(`select id, record from entries where conversation_id = ? and id >= ? and ${kinds} order by id limit 7`, conv, Number(id));
       const out = []; let size = 0;
-      for (const r of [...before, ...after]) { const l = pastLine(r, r.id === Number(id) ? 1500 : 500); if (!l) continue; if (size + l.length > PAST_MAX) break; out.push(l); size += l.length; }
+      for (const r of [...before, ...after]) { let l = pastLine(r, r.id === Number(id) ? 1500 : 500); if (!l) continue; l += pastOcr(r.id, r.id === Number(id) ? 1500 : 300); if (size + l.length > PAST_MAX) break; out.push(l); size += l.length; }
       return ok(out.join("\n") || "Пусто.");
     },
   }),
@@ -781,7 +846,7 @@ export async function openCore() {
     finally {
       await catchUp();   // watch мог отстать — дочитать записи до конца хода, чтобы ответ не потерял ключ потока
       busy = false; stopping = false; queue = []; extra = []; toolRunning = false; lastActive = Date.now();
-      feed.endTurn(); emitLive(true);
+      feed.endTurn(); emitLive(true); kickOcrIndex();   // текст с картинок этого хода — в поиск
       if (reconfigure) { reconfigure = false; chat.configure({ model: agent.model, thinkingLevel: agent.thinkingLevel }, context).catch((e) => logErr("configure", e)); }
     }
   }
@@ -974,6 +1039,7 @@ export async function openCore() {
     pendingNotes.push(`[Система] Помощники ${ns} были прерваны (перезапуск pia или лимит) и сами не продолжают. Запускай новых помощников на эти задачи, только если пользователь попросит.`);
   }
   flushReports();
+  kickOcrIndex();   // доделать распознавание картинок, прерванное перезапуском
   setTimeout(() => { sendHeld().catch((e) => logErr("held", e)); }, 300);   // после «Тут»
 
   return {

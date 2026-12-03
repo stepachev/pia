@@ -3,6 +3,7 @@
 !.gitignore
 !*/
 !/*.mjs
+!/ocr.swift
 !/package.json
 !/package-lock.json
 !/*.sh
