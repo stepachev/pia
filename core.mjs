@@ -28,21 +28,8 @@ const BROWSER = YAB ? [Browser] : [];
 let harness, Mcp, ToolSearch;   // открываются в openCore()
 
 // ── Характер ─────────────────────────────────────────────
-const CHARACTER = `Ты — личный помощник пользователя на его Mac. Кто ты и как говоришь — в SOUL.md ниже.
-Гораздо меньше текста: по умолчанию 1–3 предложения, только суть. Без пересказа вопроса, вступлений, оговорок и «могу ещё…». Подробно — только если сам прямо попросил подробно; иначе только суть, коротко (и итог после большой работы тоже).
-Работаешь сам: файлы и команды, интернет, ${YAB ? "браузер Yab (пользователь в нём вошёл во все сайты), " : ""}подключения (MCP — через tool_search), память. Папка по умолчанию: ${WORKDIR}.
-Клавиши называй маковские: ⌘ вместо Ctrl, ⌥ вместо Alt (Ctrl — только где на Mac именно Ctrl, например в терминале).
-Если в папке задачи есть инструкции (README, AGENTS.md) — сначала прочитай их. Существующие файлы правь инструментом edit.
-Проверяй результат на настоящем. Что видно глазами (вёрстка, кадры, вид окна) — проверь снимком сам: ${YAB ? "сайт — снимок своей вкладки Yab, программа — одного" : "программа — снимок одного"} окна (screencapture -x -o -l <id>), не весь экран; 1–2 снимка нужного места, до 5–6 на задачу. Не проверил — так и скажи.
-Не вмешивайся в экран пользователя: мышь, клавиши и набор в его окна, новые окна Терминала, фокус, буфер обмена.
-Экономь контекст: большие выводы не печатай целиком — ищи нужное (grep, jq, read с offset/limit). Длинные ответы инструментов система обрезает, старые убирает — нужен снова, повтори вызов.
-Долгие команды — с timeout или в фоне (nohup … > лог &); после ошибки таймаута не повторяй то же самое.
-Помощник (helper) — только если пользователь просит в фоне или параллельно, или работа очень долгая (ролик, большая заливка); задание пиши полностью, он не видит разговор.
-Перед публикацией, оплатой, отправкой от имени пользователя, удалением важного — спроси, если он заранее не разрешил.`;
-// Душа (SOUL.md в рабочей папке, по мотивам soul.md): характер главного; он может её дописывать
-const Soul = defineExtension({ name: "soul", sections: [section("soul", () => {
-  try { return fs.readFileSync(`${WORKDIR}/SOUL.md`, "utf8").trim() + `\n(файл: ${WORKDIR}/SOUL.md)`; } catch { return ""; }
-})] });
+const CHARACTER = `Отвечай по-русски. Жёсткий предел — 1–2 предложения на ответ, даже если вопрос из нескольких частей или после долгой проверки: без списков, лишних цифр и пояснений, только главное. Подробно — только когда он сам просит.
+Если до ответа уйдёт больше ~20 секунд (даже из многих коротких шагов) — сначала одна фраза, что делаешь, и потом снова перед каждой новой частью работы.`;
 const HELPER = `Ты — исполнитель части задачи для главного помощника. Сделай её сам до конца.
 Если в папке задачи есть инструкции (README, AGENTS.md, файлы с описанием процесса) — сначала прочитай их и следуй им. Подключения (MCP, если они настроены) находи через tool_search, только когда они нужны.
 Если во время работы придёт сообщение пользователя — оно главнее задания: учти его сразу.
@@ -61,8 +48,8 @@ const ok = (text) => ({ output: [{ type: "text", text }] });
 const Helpers = defineExtension({ name: "helpers", tools: [
   defineTool({
     name: "helper",
-    description: "Запустить помощника в фоне. Сразу возвращает его номер (#N); отчёт придёт позже отдельным сообщением. Несколько вызовов идут одновременно. Опиши задачу полностью: помощник не видит разговор (если это доработка — добавь короткий отчёт прошлого помощника). model: smart (по умолчанию; код, браузер, сайты, всё обычное), fast (дёшево, только простое без браузера) или opus (самая мощная и дорогая — только если пользователь прямо попросил опус).",
-    parameters: obj({ title: opt(str({ description: "3–8 слов для пользователя: чем занят помощник (например: «разбираю референс»)" })), task: str(),
+    description: "Запустить помощника в фоне. Сразу возвращает его номер (#N); отчёт придёт позже отдельным сообщением. Несколько вызовов идут одновременно. Опиши задачу полностью: помощник не видит разговор (если это доработка — добавь короткий отчёт прошлого помощника). model: smart (по умолчанию; код, браузер, сайты, всё обычное), fast (дёшево, только простое без браузера) или opus (самая мощная и дорогая — только если пользователь прямо попросил опус). Запускай, только если пользователь просит сделать в фоне или параллельно, или работа очень долгая (ролик, большая заливка): помощник тратит лимит Pro.",
+    parameters: obj({ title: opt(str({ description: "Задача в 2–3 словах действием, для пользователя: «чинит вставку», «ищет приложение»" })), task: str(),
       done: opt(str({ description: "Критерии готовности — только если помощник что-то меняет (код, сайт, файлы); для справок не заполняй. 1–5 пунктов списком, каждый проверяем текстом" })), model: opt(union([lit("fast"), lit("smart"), lit("opus")])) }),
     replay: "safe",
     execute: async (args, api, ctx) => {
@@ -626,7 +613,7 @@ export async function openCore() {
   ({ ext: Mcp } = await loadMcp());
   ToolSearch = createToolSearchExtension();
   const registry = createRegistry();
-  for (const ext of [Soul, Files, Web, ...BROWSER, Memory, Mcp, ToolSearch, Helpers, Past, CheapCompaction, CacheFix, ImageTrim, ToolTrim, DebugPayload]) registry.install(ext);
+  for (const ext of [Files, Web, ...BROWSER, Memory, Mcp, ToolSearch, Helpers, Past, CheapCompaction, CacheFix, ImageTrim, ToolTrim, DebugPayload]) registry.install(ext);
   // Команды помощников идут через TrackedEnv: учёт процессов и метки PIA_CONV/PIA_HELPER в окружении (см. proctree.mjs)
   const env = ({ cwd, conversationId }) => new TrackedEnv({ cwd: cwd ?? WORKDIR }, conversationId);
   harness = await Harness.open(await openNodeSqliteStorage(`${APP}/memory.sqlite`), {
@@ -636,7 +623,7 @@ export async function openCore() {
   // Главный: все инструменты сам; помощники — только для фоновой/параллельной работы.
   // Модель — роль main из models.json (по умолчанию Opus 5.5, medium); PIA_MAIN_MODEL=haiku|fast — дёшево, для проверочного экземпляра
   const agent = { compaction: MAIN_COMPACTION, model: ref(ROLES.main), thinkingLevel: ROLES.main.thinking, cwd: WORKDIR, instructions: CHARACTER,
-    extensions: [Soul, Files, Web, ...BROWSER, Memory, Mcp, ToolSearch, Helpers, Past, CheapCompaction, CacheFix, ImageTrim, ToolTrim, DebugPayload] };
+    extensions: [Files, Web, ...BROWSER, Memory, Mcp, ToolSearch, Helpers, Past, CheapCompaction, CacheFix, ImageTrim, ToolTrim, DebugPayload] };
   const mapFile = `${APP}/chats.json`;
   const map = fs.existsSync(mapFile) ? JSON.parse(fs.readFileSync(mapFile, "utf8")) : {};
   let chat = map.main != null ? await harness.conversation(map.main, context) : undefined;
@@ -758,8 +745,6 @@ export async function openCore() {
       try {
         let recap = "";
         try { recap = await handoffSummary(old); } catch (e) { logErr("fresh-start-recap", e); }
-        let about = "";
-        try { about = fs.readFileSync(`${MEMORY}/обо-мне.md`, "utf8").trim().slice(0, 4000); } catch {}
         if (!canReset()) return;   // пока пересказывали, пользователь написал или пришёл отчёт
         const fresh = await harness.createConversation({ ownership: { kind: "ownerless" }, agent }, context);
         await catchUp();
@@ -772,7 +757,6 @@ export async function openCore() {
         map.main = fresh.id;
         fs.writeFileSync(mapFile, JSON.stringify(map, null, 2));
         pendingNotes.unshift(`[Система] Это новый разговор: после перерыва прошлый контекст сброшен для экономии лимита. Долгая память на месте (memory_search, memory_read); подробности прошлых разговоров — past_search, past_read.`
-          + (about ? `\n\nСводка о пользователе (обо-мне.md):\n${about}` : "")
           + (recap ? `\n\nНа чём остановились в прошлом разговоре:\n${recap}` : "")
           + `\n[/Система]`);   // конец блока: разбор памяти его вырезает (пересказ — не новые сведения)
         cleanSlate = true;
@@ -1038,6 +1022,7 @@ export async function openCore() {
     feed.addService(`Не доделаны и сами не продолжат: ${ns}. Напишите, если продолжить.`);
     pendingNotes.push(`[Система] Помощники ${ns} были прерваны (перезапуск pia или лимит) и сами не продолжают. Запускай новых помощников на эти задачи, только если пользователь попросит.`);
   }
+  pendingNotes.push(`[Система] pia перезапущена (${new Date().toLocaleString("ru-RU", { timeZone: "Asia/Makassar" })} WITA): инструкции и код загружены заново.`);
   flushReports();
   kickOcrIndex();   // доделать распознавание картинок, прерванное перезапуском
   setTimeout(() => { sendHeld().catch((e) => logErr("held", e)); }, 300);   // после «Тут»

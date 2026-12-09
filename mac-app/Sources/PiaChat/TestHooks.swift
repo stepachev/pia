@@ -44,6 +44,8 @@ enum TestHooks {
         }
         // PIA_TEST_HIDE_AFTER=сек — показать и спрятать (замер процессора у спрятанного окна)
         if let h = env["PIA_TEST_HIDE_AFTER"], let sec = Double(h) { DispatchQueue.main.asyncAfter(deadline: .now() + sec) { app.hide(reason: "тест: спрятать") } }
+        // PIA_TEST_SHOW_AFTER=сек — снова показать (проверка: текст, набранный пока окно спрятано, не прыгает)
+        if let h = env["PIA_TEST_SHOW_AFTER"], let sec = Double(h) { DispatchQueue.main.asyncAfter(deadline: .now() + sec) { app.show(source: "тест: показать") } }
         if let d = env["PIA_TEST_DRAFT"] { m.draft = d }
         if env["PIA_TEST_HELPERS"] == "1" { m.helpersExpanded = true }
         // PIA_TEST_SNAPSHOT=путь.png — через 4 с снять содержимое своего окна в PNG (без права «Запись экрана»)

@@ -81,7 +81,7 @@ struct ChatView: View {
                     if model.loadingOlder {
                         HStack { Spacer(); ProgressView().controlSize(.small); Spacer() }
                     }
-                    ForEach(model.items.filter { $0.role != "report" && !($0.isPartial && $0.text.isEmpty) }) { it in
+                    ForEach(model.items.filter { $0.role != "report" && !($0.role == "assistant" && $0.text.isEmpty && $0.images.isEmpty) }) { it in
                         // метка-якорь на answerTopGap выше сообщения (в зазоре между строками): отрицательный padding
                         // сохраняет высоту строки, но метка — настоящий ребёнок раскладки (в background/offset scrollTo её не учитывал)
                         VStack(alignment: .leading, spacing: 0) {
@@ -132,6 +132,8 @@ struct ChatView: View {
                 wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { ev in
                     guard let w = ev.window, let cv = w.contentView else { return ev }
                     if ev.scrollingDeltaY != 0 || ev.momentumPhase != [] { LoaderClock.shared.scrolled() }   // спиннер замирает, пока листают (и над текстом сообщений)
+                    // листают над текстом ответа — тоже снять якорь, иначе докрутка до низа «прилипает» и прыгает к началу ответа
+                    if scroll.anchorSeq != nil && ev.scrollingDeltaY != 0 { scroll.anchorSeq = nil; atBottom = false }
                     var v: NSView? = cv.hitTest(cv.convert(ev.locationInWindow, from: nil))
                     while let x = v { if x is NSTextView { return ev }; v = x.superview }
                     let dy = ev.scrollingDeltaY

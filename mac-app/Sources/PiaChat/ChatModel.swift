@@ -67,7 +67,8 @@ final class ChatModel {
             while !Task.isCancelled {
                 guard let self else { return }
                 let ok = await self.pollOnce()
-                let delay: Double = ok ? (self.busy ? 0.6 : 1.0) : 2.0
+                // пока ответ дописывается — чаще: куски мельче, допечатывание ровнее
+                let delay: Double = ok ? (self.busy ? (self.items.last?.isPartial == true ? 0.25 : 0.5) : 1.0) : 2.0
                 try? await Task.sleep(for: .seconds(delay))
             }
         }
@@ -140,6 +141,122 @@ final class ChatModel {
         }
     }
 
+    // MARK: плавное допечатывание ответа
+    // Служба отдаёт текст кусками (опрос раз в 0,25–0,6 с, модель пишет ~400 знаков/с — по 2–4 строки за раз).
+    // В ленту кладём уже показанную часть, полный текст держим в reveal и допечатываем по словам каждый кадр,
+    // со скоростью, близкой к скорости модели. Пока окно спрятано — без анимации (visible = false).
+
+    @ObservationIgnored var visible = true { didSet { if !visible { flushReveal() } } }
+    @ObservationIgnored private var reveal: [Int: FeedItem] = [:]      // seq → полный текст, который ещё допечатывается
+    @ObservationIgnored private var revealBudget: [Int: Double] = [:]  // накопленные «знаки к показу» (дробные)
+    @ObservationIgnored private var revealTask: Task<Void, Never>?
+    @ObservationIgnored private var inRate: Double = 300                // знаков/с от службы (сглаженно)
+    @ObservationIgnored private var lastArrival: Date?
+    var streaming: Bool { !reveal.isEmpty }
+
+    /// Что положить в ленту вместо `it`: показанную часть (если ответ дописывается) или сам `it`
+    private func revealed(_ it: FeedItem, current: FeedItem?) -> FeedItem {
+        // 2026-12-09: допечатывание по словам выключено по просьбе пользователя (не понравилось); частый опрос оставлен
+        guard Self.smoothReveal, visible, it.role == "assistant" else { reveal[it.seq] = nil; return it }
+        // готовый ответ, пришедший целиком: короткий — сразу, длинный — тоже допечатываем (быстро)
+        if current == nil && !it.isPartial && it.text.count < 120 { return it }
+        guard it.isPartial || reveal[it.seq] != nil || current == nil else { return it }
+        let shown = current?.text ?? ""
+        guard it.text.count > shown.count, it.text.hasPrefix(shown) else {
+            reveal[it.seq] = nil; revealBudget[it.seq] = nil
+            return it   // текст поменялся не дописыванием — показываем как есть
+        }
+        if reveal[it.seq]?.text != it.text {
+            let prev = reveal[it.seq]?.text.count ?? shown.count
+            noteArrival(it.text.count - prev)
+        }
+        reveal[it.seq] = it
+        startReveal()
+        var v = it; v.text = shown
+        return v
+    }
+
+    private func noteArrival(_ added: Int) {
+        let now = Date()
+        if let t = lastArrival, added > 0 {
+            let dt = now.timeIntervalSince(t)
+            if dt > 0.05 && dt < 3 { inRate = inRate * 0.7 + Double(added) / dt * 0.3 }
+        }
+        lastArrival = now
+    }
+
+    private func startReveal() {
+        guard revealTask == nil else { return }
+        revealTask = Task { [weak self] in
+            var last = Date()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(16))
+                guard let self else { return }
+                if self.reveal.isEmpty { self.revealTask = nil; return }
+                let now = Date()
+                self.revealStep(min(now.timeIntervalSince(last), 0.1))
+                last = now
+            }
+        }
+    }
+
+    private func revealStep(_ dt: Double) {
+        var list = items
+        var changed = false
+        for (seq, full) in reveal {
+            guard let i = list.firstIndex(where: { $0.seq == seq }) else { reveal[seq] = nil; revealBudget[seq] = nil; continue }
+            let cur = list[i].text
+            let chars = Array(full.text)
+            let curN = cur.count
+            guard curN <= chars.count, full.text.hasPrefix(cur) else {
+                list[i] = full; reveal[seq] = nil; revealBudget[seq] = nil; changed = true; continue
+            }
+            let remaining = chars.count - curN
+            if remaining == 0 {
+                if !full.isPartial { if list[i] != full { list[i] = full; changed = true }; reveal[seq] = nil; revealBudget[seq] = nil }
+                continue
+            }
+            // скорость: как пишет модель + догон отставания; готовый ответ дописываем не дольше ~0,7 с
+            // держим запас ~0,7 с текста: меньше запаса — печатаем медленнее, больше — быстрее (не стоим между кусками)
+            let r = max(inRate, 60)
+            var speed = r * min(max(Double(remaining) / (r * 0.7), 0.3), 2.5)
+            if !full.isPartial { speed = max(speed, Double(remaining) / 0.7) }
+            let budget = max(min((revealBudget[seq] ?? 0) + speed * dt, 400), -40)
+            if budget < 1 { revealBudget[seq] = budget; continue }
+            var end = min(curN + Int(budget), chars.count)
+            // показываем целыми словами — слово не перескакивает на новую строку, пока дописывается
+            while end < chars.count && !chars[end].isWhitespace { end += 1 }
+            if end == chars.count && full.isPartial && !(chars.last?.isWhitespace ?? false) {
+                var b = end
+                while b > curN && !chars[b - 1].isWhitespace { b -= 1 }
+                end = b
+            }
+            if end <= curN { revealBudget[seq] = budget; continue }
+            revealBudget[seq] = budget - Double(end - curN)   // долг за дописанное до конца слово — следующие кадры ждут
+            if end == chars.count && !full.isPartial {
+                list[i] = full; reveal[seq] = nil; revealBudget[seq] = nil
+            } else {
+                var v = full; v.text = String(chars[0..<end]); list[i] = v
+            }
+            changed = true
+        }
+        if changed {
+            items = list
+            if Self.revealLog, let l = list.last { Log.write("допечатка: r=\(Int(inRate)) full=\(reveal[l.seq]?.text.count ?? -1) \(l.text.count)") }   // PIA_TEST_REVEAL_LOG=1 — замер плавности
+        }
+    }
+    @ObservationIgnored private static let smoothReveal = false
+    @ObservationIgnored private static let revealLog = ProcessInfo.processInfo.environment["PIA_TEST_REVEAL_LOG"] == "1"
+
+    /// Показать всё недопечатанное сразу (окно спрятано)
+    private func flushReveal() {
+        guard !reveal.isEmpty else { return }
+        var list = items
+        for (seq, full) in reveal { if let i = list.firstIndex(where: { $0.seq == seq }) { list[i] = full } }
+        reveal = [:]; revealBudget = [:]
+        items = list
+    }
+
     /// Сменить спиннер не чаще раза в 0.7 с: короткие инструменты не дёргают картинку (последнее состояние применится позже)
     private func setActivity(_ a: Activity, busyNow: Bool) {
         activityTask?.cancel()
@@ -172,13 +289,15 @@ final class ChatModel {
         // отчёты фоновых помощников в окне не показываем
         for it in h.items where it.role != "report" {
             if let i = list.firstIndex(where: { $0.seq == it.seq }) {
-                if list[i] != it {
+                let v = animated ? revealed(it, current: list[i]) : it
+                if list[i] != v {
                     if list[i].isPartial && !it.isPartial { Log.write("ответ готов: seq=\(it.seq), символов \(it.text.count)") }
-                    list[i] = it; changed = true
+                    list[i] = v; changed = true
                 }
             } else {
+                let v = animated && it.role == "assistant" ? revealed(it, current: nil) : it
                 let pos = list.firstIndex(where: { $0.seq > it.seq }) ?? list.count
-                list.insert(it, at: pos)
+                list.insert(v, at: pos)
                 changed = true
                 appended = true
                 if it.role == "assistant" { newAssistant = max(newAssistant, it.seq) }

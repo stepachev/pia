@@ -157,9 +157,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for u in urls { perform(url: u) }
         TestHooks.run(self)
         // при скрытом окне держим ленту свежей, но редко
-        Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+        // пока pia пишет ответ — раз в секунду: открыл окно — текст уже на месте, без прыжка накопленного куска
+        var hiddenTick = 0
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, !self.panel.isVisible else { return }
+                hiddenTick += 1
+                guard self.model.busy || hiddenTick % 20 == 0 else { return }
                 await self.model.pollOnce()
             }
         }
@@ -515,6 +519,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             model.scrollToBottomToken += 1
         }
+        model.visible = true
         model.startPolling()
         if activity == nil {
             activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "окно pia открыто")
@@ -542,6 +547,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         hideGen += 1
         let gen = hideGen
         model.stopPolling()
+        model.visible = false
         perms.stopWatching()
         stopPassThrough()
         if let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil }
