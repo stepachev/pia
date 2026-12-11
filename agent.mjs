@@ -19,6 +19,15 @@ const errSay = (s) => process.stderr.write((process.stderr.isTTY ? dim(s) : s) +
 // pia login [провайдер] — подключить провайдера моделей; pia --models — какие модели у ролей и есть ли доступ
 if (args[0] === "login" || args[0] === "--login") { await import("./login.mjs"); await new Promise(() => {}); }
 if (args[0] === "--models") { process.argv.splice(2, 1, "--status"); await import("./login.mjs"); await new Promise(() => {}); }
+// pia --backup-data — резерв данных (память, переписка) в приватный репо pia-data сейчас; pia --restore-data [--tag snap-ГГГГ-ММ-ДД] — восстановить на этом устройстве
+if (args[0] === "--backup-data" || args[0] === "--restore-data") {
+  const b = await import("./backup.mjs"), o = (n) => { const i = args.indexOf(n); return i > 0 ? args[i + 1] : undefined; };
+  try {
+    if (args[0] === "--backup-data") await b.backupData();
+    else await b.restoreData({ tag: o("--tag"), dest: o("--dest"), repo: o("--repo"), stop: stopService, start: startService });
+    process.exit(0);
+  } catch (e) { console.error(`Не вышло: ${e?.message ?? e}`); process.exit(1); }
+}
 if (args[0] === "/usage") { const { printUsage } = await import("./usage.mjs"); printUsage(); process.exit(0); }
 if (["--status", "--start", "--stop", "--restart"].includes(args[0])) {
   const cmd = args[0];

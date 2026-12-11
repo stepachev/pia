@@ -53,3 +53,5 @@ feed.jsonl
 
 # рабочие папки и чужие клоны — не в репозиторий
 /work/
+/data-repo/
+/.backup-data.lock/
